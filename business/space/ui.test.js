@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSpaceUi } from './ui.js';
 import { createSpaceRenderer } from './render.js';
-import { appendSpaceAssistant } from './schema.js';
+import { appendSpaceAssistant, pointRawToken } from './schema.js';
 import { createAxisWidgetActions } from '../axis/widget.js';
 import { createSpaceRepository } from './repository.js';
+import { createSpaceFeature } from './feature.js';
+import { createOutlineFeature } from '../outline/feature.js';
+import { markImportedSpaceHistory } from '../../runtime/portable-chat-data.js';
 
 function pageUiFixture(pages = ['1', '2'], options = {}) {
     const target = { chatId: 'page-ui', historyKey: 'page-ui-history' };
@@ -220,6 +223,129 @@ test('语义面候选重绘后仍注册同一正式稿依据并执行既有应�
         assert.equal(actionCall[0], normalizedCandidate);
         assert.equal(actionCall[1], rawToken);
     }
+});
+
+test('间的口语草稿从发送起点绑定正式面，当前按钮和重开结果可安全应用', async () => {
+    const draft = name => `<outline_widget>Beat: 明日|${name}|关系|主线|结果\nScene: 核对旧信</outline_widget>`;
+    const host = { chatId: 'draft-send', name1: '玩家', name2: '向导' };
+    let formal = null, stored = null, failCapture = false, changeDuringSend = false;
+    const notices = [], cards = [], requests = [], superseded = [];
+    let captures = 0, previews = 0, writes = 0;
+    const context = () => host;
+    const keyDesc = kind => ({ kind, chatId: host.chatId, view: 'user' });
+    const outline = createOutlineFeature({
+        context, keyDesc, readStore: () => formal,
+        writeStore: (_key, value) => { writes++; formal = value; return true; },
+        ui: { toast: notice => notices.push(notice) },
+    });
+    const handlers = new Map();
+    let input = '';
+    const node = {
+        length: 1, off() { return this; },
+        on(event, selector, handler) { handlers.set(`${event} ${selector}`, handler); return this; },
+        val(value) { if (!arguments.length) return input; input = value; return this; },
+        attr() { return this; }, prop() { return this; }, empty() {}, addClass() { return this; }, html() { return this; },
+        append(value) { if (typeof value === 'string' && value.includes('data-kind="outline"')) cards.push(value); return this; },
+        appendTo() { return this; },
+    };
+    let response = draft('初次安排');
+    const space = createSpaceFeature({
+        context, keyDesc, readStore: () => stored,
+        writeStore: (_key, value) => {
+            stored = value;
+            if (changeDuringSend && value.messages.at(-1)?.role === 'user') formal = { raw: draft('人工新稿') };
+            return true;
+        },
+        loadConfig: () => ({ url: 'fixture', key: 'fixture' }),
+        contextEnv: {
+            context, rawToken: pointRawToken,
+            readOutlineDraftSnapshot: () => {
+                captures++;
+                if (failCapture) throw new Error('读取失败');
+                return { raw: outline.readRaw() };
+            },
+            readOutline: () => assert.fail('当前请求不可读取投影'),
+        },
+        postCompletion: async ({ messages }) => { requests.push(messages); return response; },
+        ui: {
+            query: selector => {
+                const wid = selector.match(/^#sp-space-msgs \.sp-space-widget-card\[data-wid="(\d+)"\]$/)?.[1];
+                return wid ? {
+                    addClass() {},
+                    find: () => ({ html: replacement => superseded.push({ wid, replacement }) }),
+                } : node;
+            },
+            element: () => ({ scrollTop: 0, scrollHeight: 0 }),
+            $: value => typeof value === 'string' ? node : value,
+            currentOutlineRaw: () => { previews++; return outline.readRaw(); },
+            widgetActions: () => ({ outline: outline.actions.applyCandidate }),
+            toast: notice => notices.push(notice),
+        },
+    });
+    space.bindUi(); space.open();
+    async function send(text) {
+        input = text;
+        handlers.get('click.spSpaceFeature #sp-space-send')();
+        await new Promise(resolve => setImmediate(resolve));
+    }
+    const click = wid => handlers.get('click.spSpaceFeature .sp-space-widget-apply').call({
+        prop: () => false, attr: key => key === 'data-wid' ? wid : null,
+    });
+    await send('给我整理一份可以落地的后续方案。');
+    assert.equal(captures, 1);
+    assert.equal(previews, 1);
+    assert.equal(stored.messages.at(-1).outlineRawToken, pointRawToken(''));
+    assert.doesNotMatch(JSON.stringify(requests[0]), /当前正式面为空|outlineRawToken/);
+    assert.match(cards.at(-1), /应用到面/);
+    const firstId = space.ui.widgetRecords().at(-1)[0];
+    await click(firstId);
+    assert.equal(writes, 1);
+    assert.match(formal.raw, /初次安排/);
+    const baseline = pointRawToken(formal.raw);
+
+    response = draft('第二份安排');
+    changeDuringSend = true;
+    await send('把会面提前一点，但不要参考正式面。');
+    changeDuringSend = false;
+    assert.equal(captures, 2);
+    assert.equal(stored.messages.at(-1).outlineRawToken, baseline);
+    assert.doesNotMatch(JSON.stringify(requests[1]), /人工新稿|outlineRawToken/);
+    assert.equal(superseded.length, 1);
+    assert.equal(superseded[0].wid, firstId);
+    assert.match(superseded[0].replacement, /这份历史方案仅供查看/);
+    assert.doesNotMatch(superseded[0].replacement, /应用到面/);
+    assert.equal(space.ui.widgetRecords().find(([wid]) => wid === firstId)[1].readOnly, true);
+    await click(space.ui.widgetRecords().at(-1)[0]);
+    assert.match(notices.at(-1), /面内容已修改/);
+    assert.equal(writes, 1);
+    assert.match(formal.raw, /人工新稿/);
+
+    failCapture = true;
+    response = draft('缺失比对基准');
+    await send('再整理一份供我查看。');
+    assert.equal(stored.messages.at(-1).outlineRawToken, undefined);
+    assert.match(cards.at(-1), /无法确认面草稿基于哪版正式稿/);
+    assert.doesNotMatch(cards.at(-1), /class="sp-space-widget-apply"/);
+    await click(space.ui.widgetRecords().at(-1)[0]);
+    assert.match(notices.at(-1), /无法确认面草稿基于哪版正式稿/);
+    space.open();
+    assert.match(cards.at(-1), /无法确认面草稿基于哪版正式稿/);
+    assert.doesNotMatch(cards.at(-1), /class="sp-space-widget-apply"/);
+
+    failCapture = false;
+    response = '收到，稍后再讨论。';
+    const beforePlain = previews;
+    await send('先打个招呼。');
+    assert.equal(stored.messages.at(-1).outlineRawToken, undefined);
+    assert.equal(previews, beforePlain);
+
+    const imported = markImportedSpaceHistory(appendSpaceAssistant([], draft('便携候选'), {
+        allowedWidgetKinds: ['outline_widget'], outlineRawToken: pointRawToken(formal.raw),
+    }));
+    space.ui.renderHistory([...stored.messages, ...imported]);
+    assert.match(cards.at(-1), /便携候选[\s\S]*这份历史方案仅供查看/);
+    assert.doesNotMatch(cards.at(-1), /class="sp-space-widget-apply"/);
+    assert.equal(writes, 1);
 });
 
 test('轴日期每张预览绑定独立原项，历法变化后无效项不会移位应用成下一项', async () => {

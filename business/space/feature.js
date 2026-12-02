@@ -37,6 +37,7 @@ export function createSpaceFeature(env = {}) {
         repository,
         activePageId: ui.activePageId,
         loadConfig: env.loadConfig,
+        captureOutlineDraft: context.captureOutlineDraft,
         buildMessages: context.buildMessages,
         postCompletion: env.postCompletion,
         openSettings: env.openSettings,

@@ -115,30 +115,38 @@ const readWithStatus = async (reader, label, ...args) => {
     }
 };
 
-const readOutlineSource = async (snapshotReader, projectionReader, target) => {
-    if (snapshotReader) {
-        try {
-            const snapshot = await snapshotReader(target);
-            const raw = typeof snapshot?.raw === 'string' ? snapshot.raw : '';
-            return { raw, status: raw ? '' : '【当前正式面为空】本轮没有可供修改的正式节点，不能据此编造节点。', failed: false };
-        } catch {
-            return { raw: '', status: '【正式面读取失败】本轮无法读取完整正式面，不得据此编造或覆盖正式内容。', failed: true };
-        }
-    }
+const outlineMaterial = raw => ({ raw, status: raw ? '' : '【当前正式面为空】本轮没有可供修改的正式节点，不能据此编造节点。' });
+
+const readOutlineMaterial = async (draft, hasSnapshotReader, projectionReader, target) => {
+    if (draft) return outlineMaterial(draft.raw);
+    if (hasSnapshotReader) return { raw: '', status: '【正式面读取失败】本轮无法读取完整正式面，不得据此编造或覆盖正式内容。' };
     if (projectionReader) {
         try {
-            const raw = String(await projectionReader(target) || '');
-            return { raw, status: raw ? '' : '【当前正式面为空】本轮没有可供修改的正式节点，不能据此编造节点。', failed: false };
+            return outlineMaterial(String(await projectionReader(target) || ''));
         } catch {
-            return { raw: '', status: '【正式面读取失败】本轮无法读取正式面，不得据此编造或覆盖正式内容。', failed: true };
+            return { raw: '', status: '【正式面读取失败】本轮无法读取正式面，不得据此编造或覆盖正式内容。' };
         }
     }
-    return { raw: '', status: '【正式面未提供】本轮没有正式面 reader，不能据此编造正式内容。', failed: true };
+    return { raw: '', status: '【正式面未提供】本轮没有正式面 reader，不能据此编造正式内容。' };
 };
 
 export function createSpaceContext(env = {}) {
     const readQianQianJie = createSpaceQianQianJieReader({ globalRef: env.qianQianJieGlobals, contextProvider: env.context, timeoutMs: env.qianQianJieTimeoutMs });
-    const buildMessages = async ({ target, userMsg, historySnapshot = [], pageId = '1', pages = ['1'], signal }) => {
+    const outlineDraftFromSnapshot = snapshot => {
+        const raw = snapshot?.raw;
+        return typeof raw === 'string' ? { raw, token: env.rawToken?.(raw) } : null;
+    };
+    const captureOutlineDraft = target => {
+        try {
+            const snapshot = env.readOutlineDraftSnapshot?.(target);
+            return typeof snapshot?.then === 'function'
+                ? Promise.resolve(snapshot).then(outlineDraftFromSnapshot).catch(() => null)
+                : outlineDraftFromSnapshot(snapshot);
+        } catch {
+            return null;
+        }
+    };
+    const buildMessages = async ({ target, outlineDraft = captureOutlineDraft(target), userMsg, historySnapshot = [], pageId = '1', pages = ['1'], signal }) => {
         const ctx = env.context?.() || {};
         const userName = ctx.name1 || '用户';
         const charName = ctx.name2 || '角色';
@@ -147,9 +155,9 @@ export function createSpaceContext(env = {}) {
         const priorMessages = historySnapshot.at(-1)?.role === 'user' && textMatches(historySnapshot.at(-1).content, message) ? historySnapshot.slice(0, -1) : historySnapshot;
         const pageHistory = priorMessages.filter(item => spacePageId(item) === pageId);
         const { requested, candidate, referenceMessage } = spaceMaterialSelection(message, pageHistory, { parseAlmanac: env.parseAlmanac, parseEra: env.parseEra });
-        const outlineSource = requested.outline ? await readOutlineSource(env.readOutlineDraftSnapshot, env.readOutline, target) : null;
+        const capturedOutline = outlineDraft instanceof Promise ? await outlineDraft : outlineDraft;
+        const outlineSource = requested.outline ? await readOutlineMaterial(capturedOutline, !!env.readOutlineDraftSnapshot, env.readOutline, target) : null;
         const outlineRaw = outlineSource?.raw || '';
-        const outlineRawToken = outlineSource && !outlineSource.failed && typeof env.rawToken === 'function' ? env.rawToken(outlineRaw) : null;
         let pointScopes = [];
         if (requested.points) {
             pointScopes = await env.readPointScopes?.(target);
@@ -227,8 +235,8 @@ export function createSpaceContext(env = {}) {
         Object.defineProperty(messages, 'pointBaselines', { value: compactPointBaselines(pointScopes), enumerable: false });
         Object.defineProperty(messages, 'lineBaselines', { value: compactLineBaselines(lineRaw, requested.lines ? env.parseLines : null), enumerable: false });
         Object.defineProperty(messages, 'allowedWidgetKinds', { value: Object.freeze([...SPACE_WIDGET_KINDS]), enumerable: false });
-        if (outlineRawToken) Object.defineProperty(messages, 'outlineRawToken', { value: outlineRawToken, enumerable: false });
+        if (capturedOutline?.token) Object.defineProperty(messages, 'outlineRawToken', { value: capturedOutline.token, enumerable: false });
         return messages;
     };
-    return Object.freeze({ buildMessages });
+    return Object.freeze({ buildMessages, captureOutlineDraft });
 }

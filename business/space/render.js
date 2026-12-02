@@ -1,6 +1,6 @@
 import { TYPE_META } from '../point/presentation.js';
 import { icon } from '../../utils/icons.js';
-import { extractWidgets, resolveSpaceWidgets } from './schema.js';
+import { extractWidgets, hasOutlineDraftBaseline, resolveSpaceWidgets } from './schema.js';
 import { parseLineCard } from '../lines/schema.js';
 import { firstPointEventBlock, isCompletePointEvent, parsePointEventRecord } from '../point/parse.js';
 import { normalizeOutlineResponse, parseOutline } from '../outline/schema.js';
@@ -10,6 +10,10 @@ export const SPACE_FAVORITE_LABELS = Object.freeze({
     pending: '正在收藏',
     saved: '已收藏到坐标',
 });
+
+export const SPACE_HISTORY_ONLY = '这份历史方案仅供查看';
+export const SPACE_OUTLINE_MISSING_BASELINE = '无法确认面草稿基于哪版正式稿，请重新生成';
+export const spaceReadOnlyAction = (label = SPACE_HISTORY_ONLY) => `<div class="sp-space-widget-readonly">${icon("lock")} ${label}</div>`;
 
 export function createSpaceRenderer(env = {}) {
     const escape = value => env.escapeHtml?.(String(value ?? '')) ?? String(value ?? '');
@@ -49,9 +53,7 @@ export function createSpaceRenderer(env = {}) {
         return true;
     };
     const widgetCard = (kind, body, wid, editIdx = null, owner = null, legacyPointOwner = false, readOnly = false, messageContext = {}) => {
-        const readOnlyAction = readOnly
-            ? `<div class="sp-space-widget-readonly">${icon("lock")} 这份历史方案仅供查看</div>`
-            : null;
+        const readOnlyAction = readOnly ? spaceReadOnlyAction(messageContext.outlineMissingBaseline ? SPACE_OUTLINE_MISSING_BASELINE : undefined) : null;
         if (kind === 'schedule_widget') {
             const event = parsePointBody(body) || {};
             const { type, title, desc, time, location, npcAction: dynamic } = event;
@@ -161,7 +163,10 @@ export function createSpaceRenderer(env = {}) {
             const beats = normalized ? parseOutline(normalized) : [];
             if (!beats.length) return invalidWidgetCard(kind, body);
             const items = beats.map(beat => `<li><strong>${escape(beat.title || '未命名')}</strong><span>${escape(beat.time || '')}</span><p>${escape(beat.scene || '')}</p></li>`).join('');
-            const current = normalizeOutlineResponse(messageContext.currentOutlineRaw || '');
+            let current;
+            try {
+                current = normalizeOutlineResponse(messageContext.readCurrentOutlineRaw?.() ?? messageContext.currentOutlineRaw ?? '');
+            } catch { /* A failed read must still leave the draft visible. */ }
             const same = current && current === normalized;
             return `<div class="sp-space-widget-card${readOnly ? ' sp-space-widget-card-readonly' : ''}" data-wid="${wid}" data-kind="outline">
                 <div class="sp-space-widget-head"><span class="sp-space-widget-badge">${icon("polygon")} 面草稿 · ${beats.length} 个节点</span></div>
@@ -174,6 +179,10 @@ export function createSpaceRenderer(env = {}) {
     };
 
     const renderWidget = (widget, registerWidget, messageContext) => {
+        if (widget.kind === 'outline_widget') {
+            const outlineMissingBaseline = !messageContext.readOnly && !hasOutlineDraftBaseline(messageContext);
+            messageContext = { ...messageContext, outlineMissingBaseline, readOnly: messageContext.readOnly || messageContext.outlineSuperseded || outlineMissingBaseline };
+        }
         if (widget.kind === 'almanac_widget') {
             return parseAlmanacBody(widget.body).map(item => {
                 const itemBody = `<almanac_widget>Item: ${item.name}|${item.type}|${item.month}|${item.day}|${item.days}|${item.displayDate || ''}|${item.note || ''}</almanac_widget>`;

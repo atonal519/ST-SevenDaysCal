@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { classifySpaceIntent, createSpaceContext, numberedSpaceLineList, numberedSpacePointGroups, requestedSpaceMaterials } from './context.js';
 import { parseLines } from '../lines/schema.js';
+import { pointRawToken } from './schema.js';
 
 const kinds = ['schedule_widget', 'line_widget', 'almanac_widget', 'era_widget', 'outline_widget'];
 
@@ -87,11 +88,13 @@ test('正式面优先使用完整快照，兼容环境缺少快照 reader 时才
     const fallbackCalls = [];
     const fallback = createSpaceContext({
         context: () => ({}), readOutline: () => { fallbackCalls.push('projection'); return 'PROJECTION'; },
+        rawToken: raw => raw,
         readMemory: async () => '', readRecent: async () => '', readWorldInfo: async () => '',
     });
     const fallbackMessages = await fallback.buildMessages({ target: {}, userMsg: '整理当前面', historySnapshot: [] });
     assert.deepEqual(fallbackCalls, ['projection']);
     assert.match(fallbackMessages[0].content, /PROJECTION/);
+    assert.equal(fallbackMessages.outlineRawToken, undefined);
 });
 
 test('正式面空稿使用真实空 token，读取失败不生成 token', async () => {
@@ -108,6 +111,29 @@ test('正式面空稿使用真实空 token，读取失败不生成 token', async
         .buildMessages({ target: {}, userMsg: '讨论面', historySnapshot: [] });
     assert.equal(failed.outlineRawToken, undefined);
     assert.match(failed[0].content, /正式面读取失败/);
+
+    const target = { chatId: 'draft' };
+    let reads = 0;
+    const asynchronous = createSpaceContext({
+        ...base,
+        readOutlineDraftSnapshot: requestedTarget => {
+            assert.equal(requestedTarget, target);
+            return ++reads === 1 ? Promise.resolve({ raw: 'ASYNC_OUTLINE' }) : Promise.reject(new Error('async read failed'));
+        },
+        readOutline: () => assert.fail('完整快照读取失败时不能改用投影'),
+    });
+    const outlineDraft = asynchronous.captureOutlineDraft(target);
+    assert.equal(reads, 1);
+    const ready = await asynchronous.buildMessages({ target, userMsg: '讨论面', outlineDraft });
+    assert.equal(ready.outlineRawToken, 'TOKEN:ASYNC_OUTLINE');
+    assert.match(ready[0].content, /ASYNC_OUTLINE/);
+    assert.equal(reads, 1);
+    const rejected = asynchronous.captureOutlineDraft(target);
+    await new Promise(resolve => setImmediate(resolve));
+    const unavailable = await asynchronous.buildMessages({ target, userMsg: '讨论面', outlineDraft: rejected });
+    assert.equal(unavailable.outlineRawToken, undefined);
+    assert.match(unavailable[0].content, /正式面读取失败/);
+    assert.equal(reads, 2);
     assert.match(failed[0].content, /month 1-12、day 1-31/);
 });
 
@@ -190,7 +216,8 @@ test('间的普通事实问答只携带正文和设定，推荐类资料随同�
     let supplement = '';
     const read = key => () => { reads.push(key); return `PRIVATE_${key}`; };
     const context = createSpaceContext({
-        readOutlineDraftSnapshot: read('outline'), readPointScopes: read('points'), readLineRaw: read('lines'),
+        readOutlineDraftSnapshot: () => ({ raw: read('outline')() }), rawToken: pointRawToken,
+        readPointScopes: read('points'), readLineRaw: read('lines'),
         readLedgerText: read('ledger'), readAlmanacText: read('calendar'), readCoordinates: read('coordinates'),
         readColdKnowledge: read('cold'), readDailyMenu: read('menu'), readWardrobe: read('wardrobe'), readTheater: read('theater'),
         readRecent: () => '【最近对话】他昨晚穿黑衣跨进门来。',
@@ -211,16 +238,18 @@ test('间的普通事实问答只携带正文和设定，推荐类资料随同�
         assert.doesNotMatch(supplement, /PRIVATE_/);
         assert.deepEqual(messages.pointBaselines, []);
         assert.deepEqual(messages.lineBaselines, []);
-        assert.equal(messages.outlineRawToken, undefined);
+        assert.equal(messages.outlineRawToken, pointRawToken('PRIVATE_outline'));
+        assert.doesNotMatch(JSON.stringify(messages), /outlineRawToken|PRIVATE_/);
     }
-    assert.deepEqual(reads, []);
+    assert.deepEqual(reads, ['outline', 'outline', 'outline']);
+    reads.length = 0;
     const first = '菜单推荐过什么？';
     for (const userMsg of [first, '按上次的推荐换一道。']) {
         const historySnapshot = userMsg === first ? prior : [...prior, { role: 'user', content: first }, { role: 'assistant', content: '可以换一道。' }];
         const messages = await context.buildMessages({ userMsg, historySnapshot });
         assert.match(messages[0].content, /PRIVATE_menu/);
     }
-    assert.deepEqual(reads, ['menu', 'menu']);
+    assert.deepEqual(reads, ['outline', 'menu', 'outline', 'menu']);
 });
 
 test('明确接着改同页草稿时恢复对应候选和正式面版本', async () => {

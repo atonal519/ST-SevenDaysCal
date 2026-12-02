@@ -4,6 +4,7 @@ import { firstPointEventBlock, isCompletePointEvent, parsePointEventRecord, poin
 import { normalizeSpaceQianQianJieEvidence } from './qianqianjie.js';
 
 export const spacePageId = message => message?.pageId === '2' ? '2' : '1';
+export const hasOutlineDraftBaseline = message => typeof message?.outlineRawToken === 'string' && !!message.outlineRawToken.trim();
 
 export function normalizeSpaceHistory(saved) {
     const rows = Array.isArray(saved) ? saved : saved?.version === 1 ? saved.messages : [];
@@ -49,7 +50,7 @@ export function appendSpaceAssistant(history, content, context = null) {
         message.expectedWidgetKind = expectedWidgetKind;
     }
     if (Array.isArray(allowedWidgetKinds)) message.allowedWidgetKinds = [...new Set(allowedWidgetKinds.filter(kind => SPACE_WIDGET_KINDS.includes(kind)))];
-    if (expectedWidgetKind === 'outline_widget' && typeof context.outlineRawToken === 'string') {
+    if (expectedWidgetKind === 'outline_widget' && actualKinds.includes('outline_widget') && hasOutlineDraftBaseline(context)) {
         message.outlineRawToken = context.outlineRawToken;
     }
     return [...history, message];

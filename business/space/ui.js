@@ -1,7 +1,7 @@
 import { icon } from '../../utils/icons.js';
 import { positionActionMenu, clearActionMenuPlacement } from '../utils/action-menu.js';
-import { resolveSpaceWidgets, spaceMessagePlainText, spacePageId } from './schema.js';
-import { SPACE_FAVORITE_LABELS } from './render.js';
+import { hasOutlineDraftBaseline, resolveSpaceWidgets, spaceMessagePlainText, spacePageId } from './schema.js';
+import { SPACE_FAVORITE_LABELS, SPACE_HISTORY_ONLY, SPACE_OUTLINE_MISSING_BASELINE, spaceReadOnlyAction } from './render.js';
 
 export function createSpaceUi(host = {}) {
     const query = host.query || (() => null);
@@ -103,6 +103,15 @@ export function createSpaceUi(host = {}) {
     };
 
     const registerWidget = (widget, messageContext = {}) => {
+        if (widget.kind === 'outline_widget' && !messageContext.readOnly) {
+            for (const [olderId, candidate] of widgets) {
+                if (candidate.kind !== 'outline_widget' || candidate.readOnly || candidate.historyIndex === messageContext.historyIndex) continue;
+                candidate.readOnly = true;
+                const card = query(`#sp-space-msgs .sp-space-widget-card[data-wid="${olderId}"]`);
+                card?.addClass?.('sp-space-widget-card-readonly');
+                card?.find?.('.sp-space-widget-actions')?.html?.(spaceReadOnlyAction());
+            }
+        }
         const wid = String(++widgetSeq);
         const editsLine = widget.kind === 'line_widget' && Number.isInteger(widget.editIdx);
         const lineLocator = editsLine ? messageContext.lineBaselines?.[widget.editIdx - 1] || null : null;
@@ -118,6 +127,7 @@ export function createSpaceUi(host = {}) {
             missingLineLocator: editsLine && Array.isArray(messageContext.lineBaselines) && !lineLocator,
             legacyPointOwner: messageContext.legacyPointOwner === true,
             readOnly: messageContext.readOnly === true,
+            outlineMissingBaseline: messageContext.outlineMissingBaseline === true,
             pageId: activePage,
             identity: host.captureIdentity?.() || null,
         });
@@ -126,7 +136,7 @@ export function createSpaceUi(host = {}) {
     const appendMessage = (role, content, historyIndex = null, messageContext = {}) => {
         if ((messageContext.pageId || '1') !== activePage) return;
         const canSaveNote = typeof host.saveSpaceNote === 'function';
-        messageContext = { ...messageContext, currentOutlineRaw: host.currentOutlineRaw?.() || '', canSaveNote,
+        messageContext = { ...messageContext, readCurrentOutlineRaw: host.currentOutlineRaw, canSaveNote,
             favoriteState: canSaveNote ? favoriteState(controllers.chat.history()[historyIndex]) : 'idle' };
         const parts = controllers.renderer.message(role, content, historyIndex, registerWidget, messageContext);
         const $wrap = host.$?.('<div>').addClass(`sp-chat-msg-wrap ${parts.wrapClass}`);
@@ -146,10 +156,9 @@ export function createSpaceUi(host = {}) {
     const latestOutlineCandidateIndex = history => {
         for (let index = history.length - 1; index >= 0; index -= 1) {
             const message = history[index];
-            if (message?.role !== 'assistant' || message.portableReadonly === true || spacePageId(message) !== activePage) continue;
+            if (message?.role !== 'assistant' || message.portableReadonly === true || !hasOutlineDraftBaseline(message) || spacePageId(message) !== activePage) continue;
             const resolved = resolveSpaceWidgets(message.content, message, host.widgetParsers || {});
-            if (!resolved.ambiguous && resolved.widgets.some(widget => widget.kind === 'outline_widget')
-                && typeof message.outlineRawToken === 'string' && message.outlineRawToken) return index;
+            if (!resolved.ambiguous && resolved.widgets.some(widget => widget.kind === 'outline_widget')) return index;
         }
         return -1;
     };
@@ -160,8 +169,6 @@ export function createSpaceUi(host = {}) {
         const latestOutline = latestOutlineCandidateIndex(history);
         history.forEach((message, index) => {
             if (spacePageId(message) !== activePage) return;
-            const resolved = resolveSpaceWidgets(message.content, message, host.widgetParsers || {});
-            const hasOutlineCandidate = !resolved.ambiguous && resolved.widgets.some(widget => widget.kind === 'outline_widget');
             appendMessage(message.role === 'assistant' ? 'ai' : message.role, message.content, index, {
                 pageId: spacePageId(message),
                 pointBaselines: message.pointBaselines,
@@ -169,10 +176,9 @@ export function createSpaceUi(host = {}) {
                 expectedWidgetKind: message.expectedWidgetKind,
                 allowedWidgetKinds: message.allowedWidgetKinds,
                 outlineRawToken: message.outlineRawToken,
-                currentOutlineRaw: host.currentOutlineRaw?.() || '',
                 historyIndex: index,
-                readOnly: message.portableReadonly === true || (hasOutlineCandidate
-                    && (index !== latestOutline || typeof message.outlineRawToken !== 'string')),
+                outlineSuperseded: index !== latestOutline,
+                readOnly: message.portableReadonly === true,
                 legacyPointOwner: message.role === 'assistant' && !Object.prototype.hasOwnProperty.call(message, 'pointBaselines'),
             });
         });
@@ -347,7 +353,7 @@ export function createSpaceUi(host = {}) {
                 return;
             }
             if (stored.readOnly) {
-                host.toast?.('这份历史方案仅供查看', 'info');
+                host.toast?.(stored.outlineMissingBaseline ? SPACE_OUTLINE_MISSING_BASELINE : SPACE_HISTORY_ONLY, 'info');
                 return;
             }
             if (stored.kind === 'outline_widget') {
