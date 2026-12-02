@@ -39,6 +39,9 @@ class Element {
         if (!this.listeners.has(type)) this.listeners.set(type, []);
         this.listeners.get(type).push(listener);
     }
+    removeEventListener(type, listener) {
+        this.listeners.set(type, (this.listeners.get(type) || []).filter(item => item !== listener));
+    }
     click() {
         const event = { prevented: 0, stopped: 0, preventDefault() { this.prevented++; }, stopPropagation() { this.stopped++; } };
         for (const listener of this.listeners.get('click') || []) listener(event);
@@ -63,7 +66,7 @@ class Element {
     }
 }
 
-function harness({ inline = true, menu = true, selectMany } = {}) {
+function harness({ inline = true, menu = true, selectMany, managedFloors } = {}) {
     const document = new Element('document'); document.createElement = tag => new Element(tag);
     const floor = document.appendChild(new Element()); floor.className = 'mes'; floor.setAttribute('mesid', 0); floor.setAttribute('is_user', false);
     const toolbar = floor.appendChild(new Element()); toolbar.className = 'mes_buttons';
@@ -79,7 +82,7 @@ function harness({ inline = true, menu = true, selectMany } = {}) {
         deleteItem: async id => { calls.push('delete'); items.delete(id); },
     };
     const feature = createCoordinateFeature({ repository, host: {
-        document, enabled: () => enabled, settings: () => settings, context: () => context,
+        document, enabled: () => enabled, settings: () => settings, context: () => context, managedFloors,
         capture: () => ({ html: '<p>正文</p>', preview: '正文' }), saveChatDebounced: async () => { calls.push('marker'); }, selectMany,
     } });
     feature.init({ chatId: context.chatId });
@@ -158,6 +161,34 @@ test('Tauri retains its before-edit insertion, and disabling or destroying remov
     } finally {
         if (previous === undefined) delete globalThis.__TAURITAVERN__; else globalThis.__TAURITAVERN__ = previous;
     }
+});
+
+test('managed scrolling releases the old favorite buttons and reflects an in-flight save on the remounted floor', async () => {
+    let choose;
+    let mounted = [];
+    const h = harness({ managedFloors: () => mounted, selectMany: () => new Promise(resolve => { choose = resolve; }) });
+    h.feature.scanButtons();
+    assert.equal(h.buttons().length, 0);
+    mounted = [h.floor];
+    h.feature.scanButtons();
+    const old = h.buttons()[0];
+    old.click(); await setImmediate();
+    h.feature.removeFloorButtons(h.floor);
+    assert.equal(old.listeners.get('click').length, 0);
+    assert.equal(h.buttons().length, 0);
+    const replacement = new Element();
+    replacement.className = 'mes';
+    replacement.setAttribute('mesid', 0);
+    replacement.setAttribute('is_user', false);
+    const toolbar = replacement.appendChild(new Element());
+    toolbar.className = 'mes_buttons';
+    mounted = [replacement];
+    h.feature.scanButtons();
+    const button = replacement.querySelector('.sp-anchor-btn');
+    assert.equal(button.classList.contains('sp-anchor-busy'), true);
+    choose(null); await setImmediate();
+    assert.equal(button.classList.contains('sp-anchor-busy'), false);
+    assert.equal(button.getAttribute('aria-pressed'), 'true');
 });
 
 test('isolated icons retain the fixed inline size and native toolbar em size', () => {

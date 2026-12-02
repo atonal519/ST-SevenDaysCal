@@ -33,6 +33,27 @@ globalThis.fetch = async (url, options) => {
 const cfg = { url: 'https://model.fixture/v1', key: 'fixture', model: 'fixture-model' };
 client.bindApiClient({ enabled: () => true, buildMessages: (_ctx, prompt) => [{ role: 'system', content: 'TASK {{char}}' }, { role: 'user', content: prompt }] });
 
+test('TT marks both internal generation modes quiet and routes failure to the transport error', async t => {
+    const previousFetch = globalThis.fetch;
+    t.after(() => { delete globalThis.__TAURITAVERN__; globalThis.fetch = previousFetch; });
+    const messages = [{ role: 'user', content: 'task' }];
+    await client.postChatCompletion({ cfg, messages });
+    assert.equal(Object.hasOwn(requests.at(-1), 'type'), false);
+
+    globalThis.__TAURITAVERN__ = { abiVersion: 1 };
+    const seen = [];
+    globalThis.fetch = async (_url, options) => {
+        const body = JSON.parse(options.body);
+        seen.push([body.type, body.stream]);
+        if (body.type !== 'quiet') return new Response(JSON.stringify({ choices: [{ message: { content: 'host error shown as completion' } }] }));
+        return new Response('unavailable', { status: 502 });
+    };
+    for (const stream of [false, true]) {
+        await assert.rejects(client.postChatCompletion({ cfg: { ...cfg, stream, excludeParams: ['type'] }, messages }), error => error.status === 502);
+    }
+    assert.deepEqual(seen, [...Array(3).fill(['quiet', false]), ...Array(3).fill(['quiet', true])]);
+});
+
 test('first text dispatch inherits the QQJ effective prompt once and ignores former GouHua local fields', async () => {
     delete settings.processingPrompt;
     settings.jailbreakPrompt = 'LEGACY_LOCAL_RULE';

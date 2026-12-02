@@ -34,6 +34,7 @@ function pageUiFixture(pages = ['1', '2'], options = {}) {
         saveSpaceNote: options.saveSpaceNote,
         hasSpaceNote: options.hasSpaceNote,
         toast: options.toast,
+        widgetActions: options.widgetActions,
     });
     ui.bindControllers({ repository, chat: { history: repository.history, get busy() { return busy; } }, renderer: createSpaceRenderer() });
     ui.bind(); ui.renderHistory(repository.history());
@@ -46,6 +47,7 @@ function pageUiFixture(pages = ['1', '2'], options = {}) {
             return handlers.get('click.spSpaceFeature .sp-chat-msg-actions > button.sp-chat-msg-favorite').call(button);
         },
         add: () => handlers.get('click.spSpaceFeature #sp-space-add-page')({ stopPropagation() {} }),
+        apply: wid => handlers.get('click.spSpaceFeature .sp-space-widget-apply').call(node(`apply-${wid}`).attr('data-wid', wid)),
         key: key => handlers.get('keydown.spSpaceFeature [data-space-page]')({ key, preventDefault() {} }),
         setConfirm: value => { confirm = value; }, setWritable: value => { writable = value; }, setBusy: value => { busy = value; },
     };
@@ -303,6 +305,24 @@ test('历史重绘不会因额外未开放面卡锁住合法点卡', () => {
     ui.bindControllers({ chat: { history: () => history }, repository: { pages: () => ['1'] }, renderer: createSpaceRenderer() });
     ui.renderHistory(history);
     assert.deepEqual(ui.widgetEntries().map(({ kind, readOnly }) => [kind, readOnly]), [['schedule_widget', false]]);
+});
+
+test('新线编辑须有本轮定位，旧卡和新建线仍沿原应用行为', async () => {
+    const applied = [];
+    const toasts = [];
+    const f = pageUiFixture(['1'], { widgetActions: () => ({ lines: (...args) => applied.push(args) }), toast: message => toasts.push(message) });
+    const edit = '<line_widget edit="1">Line: 旧线|延展|近日|world|false|false\nDesc: 核实线索。\nNext: 调查来源。</line_widget>';
+    const locator = { name: '旧线', occurrence: 0 };
+    const history = [
+        { role: 'assistant', content: edit, lineBaselines: [] },
+        { role: 'assistant', content: edit },
+        { role: 'assistant', content: edit, lineBaselines: [locator] },
+        { role: 'assistant', content: edit.replace(' edit="1"', ''), lineBaselines: [] },
+    ];
+    f.ui.renderHistory(history);
+    for (const [wid] of f.ui.widgetRecords()) await f.apply(wid);
+    assert.match(toasts[0], /按线的编号重新生成/);
+    assert.deepEqual(applied.map(([, index, , source]) => [index, source]), [[1, null], [1, locator], [null, null]]);
 });
 
 

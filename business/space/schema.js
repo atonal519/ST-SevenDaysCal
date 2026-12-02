@@ -38,6 +38,7 @@ export function appendSpaceAssistant(history, content, context = null) {
         if (normalized) savedContent = normalized;
     }
     const message = { role: 'assistant', content: savedContent, ...(context?.pageId ? { pageId: context.pageId } : {}) };
+    if (context?.worldInfoReferences) message.worldInfoReferences = context.worldInfoReferences;
     const qqjEvidence = normalizeSpaceQianQianJieEvidence(context?.qqjEvidence);
     if (qqjEvidence) message.qqjEvidence = qqjEvidence;
     else if (typeof context?.qqjEvidenceRef === 'string' && context.qqjEvidenceRef) message.qqjEvidenceRef = context.qqjEvidenceRef;
@@ -251,19 +252,46 @@ export function latestSpaceWidget(history, kind = null, parsers = {}) {
     return null;
 }
 
-export function stripWidgetsForApi(history, { preserveCandidates = false } = {}) {
+const PLANNING_CANDIDATE_NOTES = {
+    schedule_widget: '【此前回复含点卡片候选（不代表已应用）】',
+    line_widget: '【此前回复含线卡片候选（不代表已应用）】',
+    outline_widget: '【此前回复含面草稿候选（不代表已应用）】',
+};
+const BARE_PLANNING_FIELDS = {
+    schedule_widget: /^[ \t]*Event[ \t]*[:：][^\r\n]*/gim,
+    line_widget: /^[ \t]*Line[ \t]*[:：][^\r\n]*\r?\n(?:[ \t]*\r?\n)*[ \t]*Desc[ \t]*[:：][^\r\n]*(?:\r?\n(?![ \t]*(?:Line|Next|Event|Beat|Item|Month|Era|Style)[ \t]*[:：])[^\r\n]*)*\r?\n[ \t]*Next[ \t]*[:：](?:[ \t]*\r?\n[^\r\n]+|[^\r\n]*)(?:\r?\n[ \t]*(?:Cue|Adult|Pin)[ \t]*[:：][^\r\n]*)*/gim,
+    outline_widget: /^[ \t]*Beat[ \t]*[:：][^\r\n]*(?:\r?\n(?:[ \t]*\r?\n)*[ \t]*(?:Scene|Subtext|Think)[ \t]*[:：][^\r\n]*)*/gim,
+};
+
+function hideUnrequestedPlanningCards(text, allowedKind) {
+    let filtered = text.replace(SPACE_WIDGET_RX, (block, tag) => {
+        const kind = tag.toLowerCase();
+        return kind === allowedKind ? block : PLANNING_CANDIDATE_NOTES[kind] || block;
+    });
+    for (const [kind, pattern] of Object.entries(BARE_PLANNING_FIELDS)) {
+        if (kind === allowedKind) continue;
+        filtered = filtered.replace(pattern, body => validSpaceWidget({ kind, body }) ? PLANNING_CANDIDATE_NOTES[kind] : body);
+    }
+    return filtered;
+}
+
+export function stripWidgetsForApi(history, { preserveCandidates = false, planningCandidate } = {}) {
     return history.map(message => {
         let cleaned = String(message.content || '');
         if (message.role === 'assistant') {
             if (preserveCandidates) {
-                if (SPACE_WIDGET_KINDS.includes(message.expectedWidgetKind) || extractWidgets(cleaned).widgets.length || normalizeOutlineResponse(cleaned)) cleaned = `【历史卡片候选｜应用状态以当前正式资料为准】\n${cleaned}`;
+                const allowedKind = planningCandidate?.message === message ? planningCandidate.kind : null;
+                if (planningCandidate !== undefined) cleaned = hideUnrequestedPlanningCards(cleaned, allowedKind);
+                const expected = planningCandidate !== undefined && message.expectedWidgetKind !== allowedKind
+                    && PLANNING_CANDIDATE_NOTES[message.expectedWidgetKind] ? null : message.expectedWidgetKind;
+                if (SPACE_WIDGET_KINDS.includes(expected) || extractWidgets(cleaned).widgets.length || normalizeOutlineResponse(cleaned)) cleaned = `【历史卡片候选｜应用状态以当前正式资料为准】\n${cleaned}`;
             } else {
                 cleaned = cleaned
-                    .replace(/<schedule_widget[^>]*>[\s\S]*?<\/schedule_widget\s*>/gi, '【此前回复含点卡片候选（不代表已应用）】')
-                    .replace(/<line_widget[^>]*>[\s\S]*?<\/line_widget\s*>/gi, '【此前回复含线卡片候选（不代表已应用）】')
+                    .replace(/<schedule_widget[^>]*>[\s\S]*?<\/schedule_widget\s*>/gi, PLANNING_CANDIDATE_NOTES.schedule_widget)
+                    .replace(/<line_widget[^>]*>[\s\S]*?<\/line_widget\s*>/gi, PLANNING_CANDIDATE_NOTES.line_widget)
                     .replace(/<almanac_widget[^>]*>[\s\S]*?<\/almanac_widget\s*>/gi, '【此前回复含轴日期候选（不代表已应用）】')
                     .replace(/<era_widget[^>]*>[\s\S]*?<\/era_widget\s*>/gi, '【此前回复含完整历法候选（不代表已应用）】')
-                    .replace(/<outline_widget[^>]*>[\s\S]*?<\/outline_widget\s*>/gi, '【此前回复含面草稿候选（不代表已应用）】');
+                    .replace(/<outline_widget[^>]*>[\s\S]*?<\/outline_widget\s*>/gi, PLANNING_CANDIDATE_NOTES.outline_widget);
                 if ((message.expectedWidgetKind === 'outline_widget' || message.allowedWidgetKinds?.includes?.('outline_widget')) && !/<outline_widget\b/i.test(String(message.content || ''))
                     && normalizeOutlineResponse(message.content)) {
                     cleaned = '【此前回复含面草稿候选（不代表已应用）】';

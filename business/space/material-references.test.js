@@ -36,3 +36,15 @@ test('同一棱作品保存后与草稿同ID同正文只算一件，真正重名
     assert.equal(selectTheaterReference('读一下“旧港来信”', [piece, { ...draft, id: 'piece-b' }], []).piece, null);
     assert.equal(selectTheaterReference('读一下“旧港来信”', [piece, draft], [{ id: 'template', title: piece.title, text: '模板原文' }]).piece, null);
 });
+
+test('已明确的棱或收藏对象可以接着查，改目标仍以本轮为准', () => {
+    const piece = { title: '旧港来信', raw: '旧稿' };
+    const next = { title: '月台送别', raw: '新稿' };
+    assert.equal(selectTheaterReference('那这篇呢？', [piece, next], [], '看看棱里《旧港来信》').piece, piece);
+    assert.equal(selectTheaterReference('换成《月台送别》那篇。', [piece, next], [], '看看棱里《旧港来信》').piece, next);
+    assert.equal(selectTheaterReference('换成《找不到》那篇。', [piece, next], [], '看看棱里《旧港来信》').piece, null);
+    const third = { floorIndex: 3 }, seventh = { floorIndex: 7 };
+    assert.equal(selectCoordinateReference('那这条呢？', [third, seventh], '展开收藏第3楼'), third);
+    assert.equal(selectCoordinateReference('看第7楼的。', [third, seventh], '展开收藏第3楼'), seventh);
+    assert.equal(selectCoordinateReference('看第9楼的。', [third, seventh], '展开收藏第3楼'), null);
+});

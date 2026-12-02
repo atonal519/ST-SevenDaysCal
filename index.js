@@ -334,6 +334,30 @@ function captureGenerationContext(ctx = getContext()) {
 }
 function captureChatBoundary() { return Object.freeze({ epoch: chatBoundaryEpoch, chatId: String(getContext()?.chatId ?? '') }); }
 function isCurrentChatBoundary(boundary) { return !!boundary && boundary.epoch === chatBoundaryEpoch && boundary.chatId === String(getContext()?.chatId ?? ''); }
+function capturePanelChatSource(ctx) {
+    return {
+        id: String(ctx.chatId ?? ''),
+        owner: ctx.groupId == null ? `character:${ctx.characterId ?? ''}` : `group:${ctx.groupId}`,
+        metadata: ctx.chatMetadata,
+        chat: ctx.chat,
+        firstMessage: ctx.chat?.[0],
+    };
+}
+function sameTauriPanelChat(previous, next) {
+    return Boolean(window.__TAURITAVERN__ && next.id && previous.id === next.id && previous.owner === next.owner);
+}
+function sameTauriPanelChatSource(previous, next) {
+    return sameTauriPanelChat(previous, next) && previous.metadata === next.metadata
+        && previous.chat === next.chat && previous.firstMessage === next.firstMessage;
+}
+function subscribePanelChatChange(handler) {
+    const source = capturePanelChatSource(getContext());
+    const onChatChanged = () => {
+        if (!sameTauriPanelChatSource(source, capturePanelChatSource(getContext()))) return handler();
+    };
+    eventSource.on(event_types.CHAT_CHANGED, onChatChanged);
+    return () => eventSource.removeListener?.(event_types.CHAT_CHANGED, onChatChanged);
+}
 function scheduleForChatBoundary(callback, delay) {
     // 延迟刷新读取执行时的当前界面状态；单纯切换聊天不取消该 UI 回调。
     return setTimeout(() => callback(), delay);
@@ -1760,10 +1784,7 @@ const customDialog = createDialogManager({
     mount: { appendChild: el => _spDialogShadow?.appendChild(el) },
     removeOverlay: () => $dialog('#sp-addon-dialog').remove(),
     getRootClass: () => `sp-root sp-${currentTheme}${(getSettings().themeMode || 'auto') !== 'auto' ? ` sp-forced-${currentTheme}` : ''}`,
-    subscribeContextChange: handler => {
-        eventSource.on(event_types.CHAT_CHANGED, handler);
-        return () => eventSource.removeListener?.(event_types.CHAT_CHANGED, handler);
-    },
+    subscribeContextChange: subscribePanelChatChange,
 });
 
 // 本机 manifest 只读一次；不阻塞主窗，首开设置会等待同一 Promise 后检查更新。
@@ -2025,19 +2046,19 @@ const spaceFeature = createSpaceFeature({
                 });
             } catch { return '【刻度读取失败】本轮暂时无法读取这项资料。'; }
         },
-        readWorldInfo: (ctx, triggerText, referenceHistory, titleSupplementText = '', { includeTitleDirectory = false } = {}) =>
-            buildWorldInfoContext(ctx, { triggerText, triggerMode: 'query', referenceHistory, titleSupplementText, includeTitleDirectory }),
+        readWorldInfo: (ctx, triggerText, referenceHistory, titleSupplementText, options) =>
+            buildWorldInfoContext(ctx, { triggerText, referenceHistory, titleSupplementText, ...options }),
         readMemory: (ctx, query) => getMemText({ query, excludeMesIds: getRecentVisibleFloorIds(ctx, 6) }),
         readRecent: ctx => buildRecentChatContext(ctx, 6, Infinity),
         readCardExtras,
-        readAlmanacText: () => getAlmanacInjectText(),
+        readAlmanacText: (_target, date) => getAlmanacInjectText(date, { useFallbackAnchor: false }),
         readCalendarText: () => getCalDescInjectText(),
         readCharacterData: ctx => {
             const data = worldInfoGlobalScanData(ctx);
             return [data.characterDescription && `描述：${data.characterDescription}`, data.characterPersonality && `性格：${data.characterPersonality}`, data.scenario && `场景：${data.scenario}`].filter(Boolean).join('\n');
         },
-        readStoryDate: () => {
-            const date = almTodayAnchorEvidence();
+        readStoryDateAnchor: () => almTodayAnchorEvidence({ includePointFallback: false }),
+        readStoryDate: (_ctx, date) => {
             if (!date) return '';
             return `${date.year != null ? `${date.year}年` : ''}${calMonthName(loadCalDesc(), date.month)}${date.day}日`;
         },
@@ -2057,7 +2078,7 @@ const spaceFeature = createSpaceFeature({
                 return `【已存今天吃点啥】${parsed.title || '今天吃点啥'}${parsed.storyDate ? `｜${parsed.storyDate}` : ''}${parsed.intro ? `\n${parsed.intro}` : ''}\n${dishes.map(item => `- ${item.name}（${item.category}）：${item.description}`).join('\n')}`;
             } catch { return '【今天吃点啥读取失败】本轮暂时无法读取这项资料。'; }
         },
-        readTheater: async (_target, ctx, message) => {
+        readTheater: async (_target, ctx, message, reference = '') => {
             const runtime = theaterRuntime;
             if (!runtime) return '【棱作品与模板读取失败】本轮暂时无法读取这项资料。';
             let index = [];
@@ -2073,7 +2094,7 @@ const spaceFeature = createSpaceFeature({
             let templateError = '';
             try { templates = await runtime.templates.list(); }
             catch { templateError = '【棱模板读取失败】'; }
-            const { piece: uniquePiece, template: uniqueTemplate } = selectTheaterReference(message, index, templates);
+            const { piece: uniquePiece, template: uniqueTemplate } = selectTheaterReference(message, index, templates, reference);
             return [
                 index.length ? `【棱作品索引】${index.map(item => `${item.title || '无标题'}（${item.source}）`).join('、')}` : '',
                 savedError,
@@ -2083,7 +2104,7 @@ const spaceFeature = createSpaceFeature({
                 uniqueTemplate ? `【选定棱模板正文｜${uniqueTemplate.title}】\n${uniqueTemplate.text || ''}` : '',
             ].filter(Boolean).join('\n\n');
         },
-        readCoordinates: async (_target, ctx, message) => {
+        readCoordinates: async (_target, ctx, message, reference = '') => {
             const repo = coordinateRuntime?.repository;
             if (!repo) return '【坐标读取失败】本轮暂时无法读取这项资料。';
             const chatId = String(ctx?.chatId || '');
@@ -2096,7 +2117,7 @@ const spaceFeature = createSpaceFeature({
                     : item.chatIdHash == null && chatId && String(item.chatId ?? '') === chatId));
             } catch { return '【坐标读取失败】本轮暂时无法读取这项资料。'; }
             const rows = scoped.map(item => `- 楼层 ${item.floorIndex ?? item.messageId ?? '?'}：${item.textPreview || '（无摘要）'}${item.tags?.length ? `｜标签 ${item.tags.join('、')}` : ''}`);
-            const selected = selectCoordinateReference(message, scoped);
+            const selected = selectCoordinateReference(message, scoped, reference);
             let bodyText = '';
             let bodyError = '';
             if (selected) {
@@ -2328,6 +2349,7 @@ jQuery(async () => {
         hostPorts: { settings: () => getSettings(), dom: () => document, context: () => getContext() },
         host: {
             document, context: () => getContext(), settings: () => getSettings(), enabled: () => pluginEnabled(),
+            managedFloors: () => inlineFeature?.getManagedFloors(),
             sheet: () => _spShadow?.querySelector?.('.sp-sheet') || document.querySelector('.sp-sheet'),
             chatName: () => { const el = document.querySelector('#selected_chat_pole, #chat_name_pole, .current_chat_name'); return el?.value || el?.textContent?.trim() || getContext().chatId || '当前聊天'; },
             capture: el => captureSnapshotElement(el, { documentRef: document, DOMPurify: globalThis.DOMPurify }),
@@ -2347,14 +2369,26 @@ jQuery(async () => {
     coordinateRuntime.feature.bindGestures($in('#sp-anchor-wrap')?.[0] || null);
     if (pluginEnabled()) coordinateRuntime.feature.refreshSavedKeys();
     activeChatBoundaryIdentity = captureChatBoundary();
-    setTimeout(() => coordinateRuntime.feature.scanButtons(), 900);
+    if (inlineFeature?.getManagedFloors() != null) coordinateRuntime.feature.scanButtons();
+    else setTimeout(() => coordinateRuntime.feature.scanButtons(), 900);
     initChatObserver();
     // 首屏补挂：backfill 内部 refreshLinesInjection()（潜伏注入）+ refreshInlineWindow(true)
     // 统一挂线/历/点三段。历/点无独立首屏副作用，全汇流到同一防抖窗口刷新，一次即可。
     if (!hasLegacyChatStorage()) scheduleForChatBoundary(backfillLinesInlineBlocks, 800);
     // Reset view state and reload cache on chat switch
     if (_stListeners.chat) eventSource.removeListener?.(event_types.CHAT_CHANGED, _stListeners.chat);
-    _stListeners.chat = async () => {
+    let panelChatSource = capturePanelChatSource(getContext());
+    let handledChatNotification = false;
+    _stListeners.chat = async (_hostChatId, force = false) => {
+        const nextSource = capturePanelChatSource(getContext());
+        const sameChat = sameTauriPanelChat(panelChatSource, nextSource);
+        // TT may announce the same loaded chat again. A real reload replaces its data sources.
+        const sameSource = force !== true && sameTauriPanelChatSource(panelChatSource, nextSource);
+        if (handledChatNotification && sameSource) return;
+        const mainView = sameChat ? _lastMainView : 'schedule';
+        const preserveSpaceDrafts = Boolean(sameChat && force !== true);
+        panelChatSource = nextSource;
+        handledChatNotification = true;
         wardrobeController?.cancel('chat-changed');
         wardrobeImageController.cancelAll();
         clearMemoryCheckFeedback();
@@ -2373,14 +2407,16 @@ jQuery(async () => {
         linesFeature.onChatChanged({ lastSeen });
         _timeTravelSelectionSeq++;
         _activeTimeTravelSelection = null;
-        _activeSpConfirmCancel?.();
-        _activeStoreConflictFinish?.('defer');
-        customDialog.cancelActive();
-        closeActivePortableImportOverlay();
-        removeDialogOverlays();
+        if (!sameSource) {
+            _activeSpConfirmCancel?.();
+            _activeStoreConflictFinish?.('defer');
+            customDialog.cancelActive();
+            closeActivePortableImportOverlay();
+            removeDialogOverlays();
+        }
         clearAutomationClaims();
         outlineFeature.onChatChanged({ lastSeen });
-        spaceFeature.onChatChanged({ enabled: pluginEnabled() });
+        spaceFeature.onChatChanged({ preserveDrafts: preserveSpaceDrafts });
         theaterFeature.onChatChanged();
         linesRuntime.resetDisplay();
         linesFeature.setSheet('events');
@@ -2410,7 +2446,7 @@ jQuery(async () => {
         axisState._almTodayEditing = false;
         resetLedgerRenderState();
         axisCalendarManager.close();
-        _lastMainView = 'schedule';
+        _lastMainView = mainView;
         coordinateRuntime?.feature?.onChatChanged({ chatId: getContext()?.chatId ?? null, chatMetadataRef: getContext()?.chatMetadata ?? null, enabled: pluginEnabled() });
         if (currentCharacterExcluded()) {
             applyPluginEnabled(false, { characterExcluded: true });
@@ -2434,7 +2470,7 @@ jQuery(async () => {
         closeTaDrawer();            // 换 chat：收起可能开着的 TA▾ 抽屉
         updateTaTriggerLabel();     // charViewName 已清 → 标签回落「TA」
         $in('#sp-content-title').text('点');
-        refreshChatStorageViews({ renderBody: false });
+        refreshChatStorageViews({ renderBody: false, preserveSpaceDrafts });
         if ($(`#${MODAL_ID}`).is(':visible') && !pointState.isGenerating) {
             $in('#sp-outline-wrap').hide();
             $in('#sp-lines-wrap').hide();
@@ -2448,6 +2484,7 @@ jQuery(async () => {
             if (pointState.cachedSchedule) setBody(pointState.cachedSchedule);
             else setBody(pointScheduleEmptyHtml());
         }
+        if (mainView !== 'schedule' && $(`#${MODAL_ID}`).is(':visible')) openSidebarView(mainView, { keepSettings: true });
         // Back-fill inline blocks for newly loaded chat（backfill 内部已含线注入 + 统一窗口刷新）
         scheduleForChatBoundary(backfillLinesInlineBlocks, 300);
         // 锚：换 chat → 重载已收藏键（按钮态跟着新 chat 走）+ 补齐每楼收藏入口
@@ -2919,14 +2956,14 @@ function applyPluginEnabled(on, { characterExcluded = false } = {}) {
 // 新楼层挂线块 + （可选）首次推进生成。渲染改由 refreshInlineWindow() 统一负责；
 // 入口保留唯一真副作用——首次推进的线生成，以及推进前后的即时刷窗。
 // Re-read restored or newly opened chat roots through the same panel and injection paths.
-function refreshChatStorageViews({ renderBody = true } = {}) {
+function refreshChatStorageViews({ renderBody = true, preserveSpaceDrafts = false } = {}) {
     pointState.cachedSchedule = loadCachedForCurrentChat();
     renderDailyMenuCard();
     renderWardrobeCard();
     if (renderBody) setBody(pointState.cachedSchedule || pointScheduleEmptyHtml());
     outlineFeature.injection.refresh();
     refreshLinesInjection(); refreshStoryClockInjection(); refreshLedgerInjection();
-    spaceFeature.refreshFromStore('space-chat');
+    spaceFeature.refreshFromStore('space-chat', { preserveDrafts: preserveSpaceDrafts });
 }
 // Back-fill：切聊天/初始化/主开关切换时的入口。渲染交给窗口控制器；保留潜伏注入 refresh 真副作用。
 async function backfillLinesInlineBlocks() {
@@ -2984,6 +3021,7 @@ inlineFeature = createInlineFeature({
     }),
     chatMessage: floor => getContext()?.chat?.[floor]?.mes || '', parseStoryClock: (message, calendar) => parseStoryClockPure(message, calendar),
     coordinateChanged: input => coordinateRuntime?.feature?.onChatDomChanged?.(input),
+    coordinateUnmount: element => coordinateRuntime?.feature?.removeFloorButtons(element),
     isStreaming: () => linesFeature.isStreaming(),
     syncTheme: (root, box) => {
         const theme = detectSTTheme();
@@ -2995,6 +3033,10 @@ inlineFeature = createInlineFeature({
 });
 for (const { key, binder } of pendingInlineRootBindings.splice(0)) inlineFeature.bindRoots?.(key, binder);
 if (document.querySelector('#chat')) inlineFeature.init();
+
+export function registerChatSurface() {
+    inlineFeature.registerChatSurface();
+}
 // ─── 线·伏笔潜伏注入（隐形注入主楼 AI）────────────────────────────────────────
 // 把当前视角的活跃线（跳过终态 stage）以 SYSTEM 角色注入聊天上下文（IN_CHAT + depth），
 // 让主楼 AI「心里有数」、把伏笔当暗流自然呈现；聊天记录里不显示。默认关（opt-in）——
@@ -5133,13 +5175,13 @@ function refreshCharPinIcon() {
     $btn.toggleClass('sp-pinned', pinned);
 }
 
-function openSidebarView(view) {
+function openSidebarView(view, { keepSettings = false } = {}) {
     if (currentCharacterExcluded()) { ensureExcludedCharacterSettingsOnly(); return; }
     if (showLegacyChatReturn()) return;
     $in('#sp-module-intro-pop').hide();
     const $btn = $in(`.sp-side-tab.sp-view-btn[data-view="${view}"]`).first();
     if (!$btn.length) return;
-    if (settingsOpen) toggleSettings();
+    if (settingsOpen && !keepSettings) toggleSettings();
     if (theaterMode && view !== 'theater') theaterFeature.leave();
     closeTaDrawer();
     $inAll('.sp-side-tab.sp-view-btn').removeClass('sp-view-active');
@@ -5855,23 +5897,23 @@ async function memoryPreCheckConfirm(request = {}) {
 }
 
 // Simple modal confirm — returns Promise<boolean>.
-// Auto-resolves(false) on CHAT_CHANGED or when the panel closes, so callers
+// Auto-resolves(false) on a chat reload or switch, or when the panel closes, so callers
 // awaiting the promise won't hang.
 function spConfirm({ title, body, note, confirmText = '确定', cancelText = '取消' }) {
     return new Promise(resolve => {
         _activeSpConfirmCancel?.();
         $dialog('#sp-confirm').remove();
         let done = false;
+        let unsubscribe;
         const finish = (v) => {
             if (done) return;
             done = true;
             if (_activeSpConfirmCancel === cancel) _activeSpConfirmCancel = null;
             $ov.remove();
-            eventSource.removeListener?.(event_types.CHAT_CHANGED, onExternalClose);
+            unsubscribe?.();
             resolve(v);
         };
         const cancel = () => finish(false);
-        const onExternalClose = () => finish(false);
         const $ov = $(`<div id="sp-confirm" class="sp-confirm-overlay">
             <div class="sp-confirm-sheet">
                 <div class="sp-confirm-head">${escapeHtml(title)}</div>
@@ -5890,7 +5932,7 @@ function spConfirm({ title, body, note, confirmText = '确定', cancelText = '�
         $ov.addClass(`sp-root sp-${currentTheme}${(getSettings().themeMode || 'auto') !== 'auto' ? ` sp-forced-${currentTheme}` : ''}`);
         _spDialogShadow.appendChild($ov[0]);
         _activeSpConfirmCancel = cancel;
-        eventSource.on(event_types.CHAT_CHANGED, onExternalClose);
+        unsubscribe = subscribePanelChatChange(cancel);
     });
 }
 
@@ -5912,18 +5954,17 @@ function showStoreConflictDialog(mig) {
     _activeStoreConflictFinish?.('defer');
     $dialog('#sp-store-conflict').remove();
     let done = false;
+    let unsubscribe;
     const finish = (choice) => {
         if (done) return;
         done = true;
         if (_activeStoreConflictFinish === finish) _activeStoreConflictFinish = null;
         $ov.remove();
-        eventSource.removeListener?.(event_types.CHAT_CHANGED, onExternalClose);
+        unsubscribe?.();
         if (choice === 'cloud')      store.discardLegacy(mig.legacy);
         else if (choice === 'local') { store.applyLegacyOverCloud(mig.legacy); reloadAfterConflict(); }
         // choice === 'defer' → 什么都不动，下次进本 chat 再弹
     };
-    // 换 chat 视为「暂不决定」——绝不趁机替用户改数据
-    const onExternalClose = () => finish('defer');
     const $ov = $(`<div id="sp-store-conflict" class="sp-confirm-overlay">
         <div class="sp-confirm-sheet">
             <div class="sp-confirm-head">构画数据冲突</div>
@@ -5943,13 +5984,14 @@ function showStoreConflictDialog(mig) {
     $ov.addClass(`sp-root sp-${currentTheme}${(getSettings().themeMode || 'auto') !== 'auto' ? ` sp-forced-${currentTheme}` : ''}`);
     _spDialogShadow.appendChild($ov[0]);
     _activeStoreConflictFinish = finish;
-    eventSource.on(event_types.CHAT_CHANGED, onExternalClose);
+    // 聊天重载或切换视为「暂不决定」。
+    unsubscribe = subscribePanelChatChange(() => finish('defer'));
 }
 
 // 冲突「保留本机」善后：localStorage 已覆盖进 metadata 并清空，重跑一遍 CHAT_CHANGED 逻辑
 // （重置视图 + 从新 metadata 重载全部缓存 + 重渲染可见视图 + 补内联块）。此刻再扫 legacy 为空 → none，不会自触发。
 function reloadAfterConflict() {
-    _stListeners.chat?.();
+    _stListeners.chat?.(undefined, true);
 }
 
 // Dynamic loading text: reflect whether memory is currently being built
@@ -6842,9 +6884,116 @@ function worldInfoCharacterFilterAllows(filter) {
     return !Array.isArray(filter?.tags) || !filter.tags.length;
 }
 
-async function buildWorldInfoContext(ctx, { triggerText, titleSupplementText = '', triggerMode = 'query', referenceHistory, onGenerationPhase, signal, includeTitleDirectory = false } = {}) {
+const WORLD_INFO_DISCUSSION_LIMIT = 12;
+const WORLD_INFO_TOPIC_CHANGE = /换(?:个|一个|下)?话题|聊(?:点|些)?别的|(?:先)?不谈(?:这个|刚才|上一|前面)|change the (?:subject|topic)/iu;
+const WORLD_INFO_REFERENCE_QUESTION = /^(?:[那这](?:个|条|段)?|(?:你)?刚才(?:说的|那[段条个])?)\s*(?:又?是?(?:什么意思|怎么回事|怎么说|什么依据)|为什么|的?依据|的?出处|从哪[里儿]看)/u;
+const WORLD_INFO_DISCUSSION_FILLER = new Set('不是 奇怪 永远 一个 另一 个人 接受 一直 如果 要是 什么时候 究竟 才能 怎么 什么 为什么 怎么回事 可以 多少 哪些 比较 有点 之后 还会 不会 世界书 设定 事情 故事 人物 刚才 觉得 这里 那里 真的 介绍 角色'.split(' '));
+const worldInfoDiscussionSegmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('zh', { granularity: 'word' }) : null;
+
+function worldInfoDiscussionIdentity(ctx) {
+    const { hostChatId, characterLocator, personaLocator } = captureQianQianJieHostIdentity(ctx);
+    return hostChatId ? JSON.stringify([hostChatId, characterLocator, personaLocator]) : '';
+}
+
+function worldInfoDiscussionKeywords(entry) {
+    const keys = entry.activationEntry?.key ?? entry.activationEntry?.keys;
+    return (Array.isArray(keys) ? keys : [keys]).map(key => String(key ?? '').trim()).filter(Boolean);
+}
+
+function worldInfoDiscussionEntrySignature(entry) {
+    // A source and UID can be reused. Keep the subject/trigger signature so edits to its body still use current text.
+    return pointRawToken(JSON.stringify([entry.title, worldInfoDiscussionKeywords(entry).sort()]));
+}
+
+function worldInfoHasActivationDecorator(entry) {
+    const leading = String(entry.content || '').match(/^(?:@@[^\n]*(?:\n|$))+/u)?.[0] || '';
+    return /^@@@?(?:dont_activate|activate)/mu.test(leading);
+}
+
+function worldInfoSpaceEntry(entry) {
+    if (!entry.embedded) return entry;
+    const raw = entry.activationEntry || {};
+    const converted = worldInfoCore.convertCharacterBook?.({ entries: [{ ...raw, id: entry.uid }] })?.entries?.[entry.uid];
+    return converted ? { ...entry, activationEntry: { ...raw, ...converted, characterFilter: raw.characterFilter } } : { ...entry, spaceHostOnly: true };
+}
+
+function worldInfoSpaceSupplementAllows(entry, question, ctx) {
+    return !entry.spaceHostOnly && !worldInfoHasActivationDecorator(entry) && worldInfoTitleSupplementAllows(entry, question, ctx);
+}
+
+function worldInfoDiscussionQuestion(question) {
+    const text = String(question || '').trim().slice(0, 2000);
+    const lower = text.toLowerCase();
+    const words = worldInfoDiscussionSegmenter ? Array.from(worldInfoDiscussionSegmenter.segment(lower), item => item.isWordLike ? item.segment : '') : lower.match(/[\p{L}\p{N}]+/gu) || [];
+    return {
+        text, topicChanged: WORLD_INFO_TOPIC_CHANGE.test(text),
+        reference: WORLD_INFO_REFERENCE_QUESTION.test(text),
+        shortPronoun: text.length <= 16 && /^(?:那[， ]*)?[他她它](?=[\p{L}])/u.test(text),
+        terms: [...new Set(words.filter(word => word.length > 1 && !WORLD_INFO_DISCUSSION_FILLER.has(word)))],
+    };
+}
+
+function selectSpaceDiscussionWorldInfo(ctx, question, turns, identity, selected, included) {
+    if (!identity || !turns.length) return [];
+    const matchesAnchor = (entry, query) => worldInfoTitleMatches(entry, query)
+        || worldInfoDiscussionKeywords(entry).some(key => worldInfoKeyMatchesText(query, key, entry.activationEntry || {}, ctx));
+    const subjectEntries = selected.filter(entry => {
+        if (worldInfoPersonSubject(entry.title)) return true;
+        const subject = /^\p{Script=Han}{2,4}$/u.test(entry.title || '') ? entry.title : '';
+        return subject && worldInfoDiscussionKeywords(entry).some(key => subject.endsWith(key));
+    });
+    const discussionQuestion = text => {
+        const tokens = worldInfoDiscussionQuestion(text);
+        return { ...tokens, namesSubject: subjectEntries.some(entry => matchesAnchor(entry, tokens.text)) };
+    };
+    const discussionTurn = turn => ({ question: discussionQuestion(turn.question), answer: String(turn.answer || '').slice(0, 8000).toLowerCase() });
+    const relevant = (entry, query, previous, uniqueSource) => {
+        if (query.topicChanged || (query.namesSubject && !matchesAnchor(entry, query.text))) return false;
+        if (uniqueSource && (query.reference || (query.shortPronoun && subjectEntries.includes(entry)))) return true;
+        const body = String(entry.content || '').toLowerCase();
+        // Earlier model wording corroborates a topic only after the source has been established separately.
+        return query.terms.some(word => body.includes(word) && (previous.question.terms.includes(word) || previous.answer.includes(word)));
+    };
+    const current = discussionQuestion(question);
+    if (current.topicChanged) return [];
+    const eligible = (entry, query) => worldInfoSpaceSupplementAllows(entry, query, ctx);
+    const previousIndex = turns[0].pending ? 1 : 0;
+    const prior = turns[previousIndex]?.references;
+    const available = selected.filter(entry => entry.content && !included.has(worldInfoCandidateKey(entry.source, entry.uid)) && eligible(entry, current.text));
+    if (prior) {
+        if (prior.identity !== identity || !Array.isArray(prior.entries)) return [];
+        const sources = new Map(prior.entries.slice(0, WORLD_INFO_DISCUSSION_LIMIT).map(ref => [worldInfoCandidateKey(ref?.source, ref?.uid), ref?.signature]));
+        const pending = previousIndex ? discussionTurn(turns[0]) : null;
+        const previous = discussionTurn(turns[previousIndex]);
+        const allowReference = sources.size === 1;
+        return available.filter(entry => sources.get(worldInfoCandidateKey(entry.source, entry.uid)) === worldInfoDiscussionEntrySignature(entry)
+            && relevant(entry, current, pending || previous, allowReference)
+            && (!pending || relevant(entry, pending.question, previous, allowReference)));
+    }
+
+    // 旧版对话只有问答文本。从本窗口最近的用户问句找锚点；此前的答复不参与激活。
+    const chain = [];
+    for (const turn of turns) {
+        if (turn.references) break;
+        const earlier = discussionTurn(turn);
+        const anchors = turn.pending ? [] : available.filter(entry => matchesAnchor(entry, earlier.question.text) && eligible(entry, earlier.question.text));
+        const allowReference = anchors.length === 1;
+        const matches = anchors.filter(entry => relevant(entry, current, chain[0] || earlier, allowReference)
+            && chain.every(({ question }, index) => relevant(entry, question, chain[index + 1] || earlier, allowReference)));
+        if (matches.length) return matches.slice(0, WORLD_INFO_DISCUSSION_LIMIT);
+        if (earlier.question.topicChanged || (!turn.pending && earlier.question.namesSubject)) break;
+        chain.push(earlier);
+    }
+    return [];
+}
+
+async function buildWorldInfoContext(ctx, { triggerText, titleSupplementText = '', triggerMode = 'query', referenceHistory, onGenerationPhase, signal, includeTitleDirectory = false, spaceDiscussion } = {}) {
     const reportPhase = phase => { try { onGenerationPhase?.(phase); } catch {} };
-    const throwIfAborted = () => { if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError'); };
+    const identity = spaceDiscussion && worldInfoDiscussionIdentity(ctx);
+    const throwIfAborted = () => {
+        if (signal?.aborted || (identity && worldInfoDiscussionIdentity(getContext()) !== identity)) throw new DOMException('The operation was aborted.', 'AbortError');
+    };
+    const resultWithReferences = (text, entries = []) => spaceDiscussion ? { text, references: { identity, entries } } : text;
     reportPhase('world-info-books');
     const scanEntries = triggerText !== undefined ? await getCharBookEntries(ctx, { includeExcluded: true }) : null;
     throwIfAborted();
@@ -6864,26 +7013,20 @@ async function buildWorldInfoContext(ctx, { triggerText, titleSupplementText = '
         }
     }
     throwIfAborted();
-    const selection = ensureCurrentWiSelection(ctx, entries);
-    const selected = entries
-        .filter(e => worldInfoSelectionAllows(selection, e.key))
-        .filter(e => e.hostEnabled !== false);
-    const titleRows = includeTitleDirectory ? selected
-        .filter(entry => worldInfoCharacterFilterAllows(entry.activationEntry?.characterFilter))
-        .flatMap(entry => {
-            const title = String(entry.title ?? '').replace(/\s+/gu, ' ').trim();
-            return title ? [`- ${entry.source}｜${title}`] : [];
-        }) : [];
-    const titleDirectory = titleRows.length ? `【当前可读世界书标题目录】\n${titleRows.join('\n')}` : '';
+    const selectReadable = list => {
+        const selection = ensureCurrentWiSelection(ctx, list);
+        return list.filter(entry => worldInfoSelectionAllows(selection, entry.key) && entry.hostEnabled !== false);
+    };
+    const initiallySelected = selectReadable(entries);
     let effectiveTriggerText = triggerText;
     // 「间」可凭自己的历史快照解析回指；面内只有本轮明确要求全体角色时才能直接列名单。
     const explicitAllRosterQuery = WORLD_INFO_ALL_ROLES.test(String(triggerText || ''))
         && WORLD_INFO_GROUP_INFO_TOPIC.test(String(triggerText || ''));
     if (triggerText !== undefined && triggerMode === 'query' && (Array.isArray(referenceHistory) || explicitAllRosterQuery)) {
-        const reference = resolveWorldInfoGroupReference(triggerText, referenceHistory, selected);
+        const reference = resolveWorldInfoGroupReference(triggerText, referenceHistory, initiallySelected);
         if (reference.recognized && reference.names.length) {
             // 名单仅用于补充取材；未确认时保留原问句，不凭空扩展人物名单。
-            effectiveTriggerText = worldInfoReferenceTriggerText(triggerText, reference.names, selected);
+            effectiveTriggerText = worldInfoReferenceTriggerText(triggerText, reference.names, initiallySelected);
         }
     }
     // Opt-in callers provide a private scan snapshot: “间” passes only this question,
@@ -6911,6 +7054,17 @@ async function buildWorldInfoContext(ctx, { triggerText, titleSupplementText = '
     });
     // The host activation can finish after the caller timed out; suppress stale error UI/logs and all later work.
     throwIfAborted();
+    const currentExcluded = spaceDiscussion ? getWiExcludeSet() : excluded;
+    const selected = spaceDiscussion
+        ? selectReadable((scanEntries || entries).filter(entry => !hasWiExcluded(entry.source, currentExcluded))).map(worldInfoSpaceEntry)
+        : initiallySelected;
+    const titleRows = includeTitleDirectory ? selected
+        .filter(entry => worldInfoCharacterFilterAllows(entry.activationEntry?.characterFilter))
+        .flatMap(entry => {
+            const title = String(entry.title ?? '').replace(/\s+/gu, ' ').trim();
+            return title ? [`- ${entry.source}｜${title}`] : [];
+        }) : [];
+    const titleDirectory = titleRows.length ? `【当前可读世界书标题目录】\n${titleRows.join('\n')}` : '';
     if (activation.failed) {
         notifyWorldInfoActivationFailure(ctx);
         console.warn('[构画] 世界书激活失败诊断', {
@@ -6919,14 +7073,16 @@ async function buildWorldInfoContext(ctx, { triggerText, titleSupplementText = '
             lukerAvailable: typeof ctx?.simulateWorldInfoActivation === 'function',
             nativeAvailable: typeof worldInfoCore.checkWorldInfo === 'function',
         });
-        return titleDirectory;
+        return resultWithReferences(titleDirectory);
     }
     const candidates = selected
         .filter(e => activation.keys.has(worldInfoCandidateKey(e.source, e.uid))
-            || (effectiveTriggerText !== undefined && worldInfoTitleMatches(e, effectiveTriggerText) && worldInfoTitleSupplementAllows(e, effectiveTriggerText, ctx))
-            || (effectiveTriggerText !== undefined && worldInfoPersonTitleMatches(e, titleSupplementText) && worldInfoTitleSupplementAllows(e, effectiveTriggerText, ctx)))
-        .map(e => e.content)
-        .filter(Boolean);
+            || (effectiveTriggerText !== undefined
+                && (worldInfoTitleMatches(e, effectiveTriggerText) || worldInfoPersonTitleMatches(e, titleSupplementText))
+                && (spaceDiscussion ? worldInfoSpaceSupplementAllows(e, effectiveTriggerText, ctx) : worldInfoTitleSupplementAllows(e, effectiveTriggerText, ctx))))
+        .filter(e => e.content);
+    const carried = spaceDiscussion ? selectSpaceDiscussionWorldInfo(ctx, triggerText, spaceDiscussion, identity, selected,
+        new Set(candidates.map(entry => worldInfoCandidateKey(entry.source, entry.uid)))) : [];
     const hostBudgetCap = Number(worldInfoCore.world_info_budget_cap);
     const hostBudgetPercent = Number(worldInfoCore.world_info_budget);
     const scanPrompts = Object.values(ctx?.extensionPrompts || {}).filter(prompt => prompt?.scan).length;
@@ -6942,18 +7098,22 @@ async function buildWorldInfoContext(ctx, { triggerText, titleSupplementText = '
             warning: '宿主 API 未返回预算溢出标记；硬上限或外部扫描 prompt 可能导致宿主在构画筛选前省略候选。',
         });
     }
-    if (!candidates.length) return titleDirectory;
-    const result = `【世界书】\n${candidates.join('\n\n')}`;
+    if (!candidates.length && !carried.length) return resultWithReferences(titleDirectory);
+    const result = `【世界书】\n${[...candidates, ...carried].map(entry => entry.content).join('\n\n')}`;
     // Final diagnostics are observational only: never wait for the host tokenizer after selection; send chosen entries unchanged.
     const estimate = estimateWorldInfoTokens(result);
     console.info('[构画] 世界书注入诊断', {
-        candidateCount: candidates.length,
+        candidateCount: candidates.length + carried.length,
         activatedCount: activation.keys.size,
         estimatedTokens: estimate.tokens,
         exactCount: estimate.exact,
         warning: '构画不裁剪已命中的世界书；宿主扫描预算仍可能使宿主在构画筛选前省略候选。',
     });
-    return titleDirectory ? `${titleDirectory}\n\n${result}` : result;
+    const references = spaceDiscussion ? [...carried, ...candidates]
+        .filter(entry => worldInfoCandidateKey(entry.source, entry.uid) && !entry.activationEntry?.constant)
+        .slice(0, WORLD_INFO_DISCUSSION_LIMIT)
+        .map(entry => ({ source: entry.source, uid: String(entry.uid), signature: worldInfoDiscussionEntrySignature(entry) })) : [];
+    return resultWithReferences(titleDirectory ? `${titleDirectory}\n\n${result}` : result, references);
 }
 
 // Read Anima's summary layer from the chat-bound worldbook. Anima persists each
@@ -7188,18 +7348,18 @@ function buildRecentGenerationHistory(ctx, historyLimit, opts = {}) {
         || opts.memorySnapshot?.status === 'fallback-confirmed';
     const effectiveHistoryLimit = recentFallback && historyLimit === 3 ? 6 : historyLimit;
     if (!(Number(effectiveHistoryLimit) > 0)) return [];
-    const settings = getSettings();
     const stripOpts = getWrapperSettings();
     return selectVisibleChatHistory(ctx?.chat, effectiveHistoryLimit, {
         excludedAssistant: opts.excludedAssistant,
-        mapMessage: (message, mesId) => ({
-            role: message.is_user ? 'user' : 'assistant',
-            content: substituteParams(sanitizeGenerationContextText(message.mes ?? '', {
+        includePlayers: opts.includeLinePlayerContext === true,
+        mapMessage: (message, mesId) => {
+            const content = substituteParams(sanitizeGenerationContextText(message.mes ?? '', {
                 reroll: opts.reroll,
                 stripTags: value => memory.stripTags(value, stripOpts),
-            })),
-            mesId,
-        }),
+            }));
+            if (opts.includeLinePlayerContext && !content.trim()) return null;
+            return { role: message.is_user ? 'user' : 'assistant', content, mesId };
+        },
     });
 }
 
@@ -7207,7 +7367,7 @@ function buildGenerationHistoryContext(ctx, historyLimit, opts = {}) {
     const selected = buildRecentGenerationHistory(ctx, historyLimit, opts);
     return {
         history: selected.map(({ mesId, ...message }) => message),
-        excludeMesIds: selected.map(message => message.mesId),
+        excludeMesIds: selected.filter(message => message.role === 'assistant').map(message => message.mesId),
     };
 }
 

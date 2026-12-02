@@ -124,7 +124,7 @@ test('间超过20条历史完整保存并经正式上下文与客户端发送，
     ]);
     const sent = requests[0].messages.slice(1);
     const expected = original.map(({ role, content }) => ({ role, content }));
-    expected[1].content = '【历史卡片候选｜应用状态以当前正式资料为准】\n收到备忘。<line_widget>旧候选正文</line_widget>';
+    expected[1].content = '收到备忘。【此前回复含线卡片候选（不代表已应用）】';
     assert.deepEqual(sent, [...expected, { role: 'user', content: question }]);
     assert.deepEqual(rendered.map(([role, , index]) => [role, index]), [['user', 24], ['ai', 25]]);
     assert.equal(redraws.length, 0);

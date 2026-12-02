@@ -28,6 +28,7 @@ export function createCoordinateFeature({ repository, root = null, capture = cap
     let savedItems = new Map();
     const busyReplies = new WeakSet();
     const buttonSources = new WeakMap();
+    const buttonClicks = new WeakMap();
     const mutationErrorText = error => {
         const base = '本次操作未完成';
         if (error?.completedItemIds?.length) return `${base}（已有 ${error.completedItemIds.length} 条收藏完成去标签；刷新后会重读目录）`;
@@ -66,6 +67,16 @@ export function createCoordinateFeature({ repository, root = null, capture = cap
     const setButtonState = (button, saved) => { if (!button) return; const active = Boolean(saved); const title = active ? '已收藏 · 点击取消' : '收藏此楼'; setButtonClass(button, 'sp-anchor-saved', active); if (button.title !== title) button.title = title; setButtonAttribute(button, 'aria-label', title); setButtonAttribute(button, 'aria-pressed', active); };
     const bindButton = (button, source) => { if (button && source) buttonSources.set(button, source); };
     const buttonsFor = mes => Array.from(mes?.querySelectorAll?.('.sp-anchor-btn') || []);
+    const removeButton = button => {
+        const click = buttonClicks.get(button);
+        if (click) button.removeEventListener?.('click', click);
+        buttonClicks.delete(button);
+        buttonSources.delete(button);
+        button.remove();
+    };
+    const removeFloorButtons = mes => buttonsFor(mes).forEach(removeButton);
+    const mountedButtons = () => host.managedFloors?.()?.flatMap(buttonsFor)
+        ?? Array.from(host.document?.querySelectorAll?.('#chat .sp-anchor-btn') || []);
     const buttonsForSource = (mes, source) => buttonsFor(mes).filter(button => sameSource(buttonSources.get(button), source));
     const setReplyButtonState = (mes, source, saved) => buttonsForSource(mes, source).forEach(button => setButtonState(button, saved));
     const setReplyBusy = (mes, source, busy) => buttonsForSource(mes, source).forEach(button => setButtonClass(button, 'sp-anchor-busy', busy));
@@ -83,7 +94,7 @@ export function createCoordinateFeature({ repository, root = null, capture = cap
     const currentOperation = (source, expected) => { const ctx = host.context?.() || {}; return sameSource(source, sourceFor(ctx, { getAttribute: name => name === 'mesid' ? source.mid : null })) && controller.isCurrent(expected); };
     const persistChat = async () => { if (typeof host.saveChatDebounced === 'function') return await host.saveChatDebounced(); if (typeof host.saveChat === 'function') return await host.saveChat(); };
     const persistMarker = async task => { try { if (task() === false) throw new Error('marker update rejected'); await persistChat(); return true; } catch (error) { host.warn?.('[SP anchor] 回复关联保存失败', error); return false; } };
-    const refreshSavedKeys = async () => { try { const items = await repository.getAllItems(); savedItems = new Map(items.map(item => [normalizeId(item.id), item])); host.document?.querySelectorAll?.('#chat .mes .sp-anchor-btn').forEach(btn => refreshButton(btn.closest('.mes'), btn)); } catch (error) { host.warn?.('[SP anchor] 读取已收藏键失败', error); } return new Set(savedItems.keys()); };
+    const refreshSavedKeys = async () => { try { const items = await repository.getAllItems(); savedItems = new Map(items.map(item => [normalizeId(item.id), item])); mountedButtons().forEach(btn => refreshButton(btn.closest('.mes'), btn)); } catch (error) { host.warn?.('[SP anchor] 读取已收藏键失败', error); } return new Set(savedItems.keys()); };
     const scanButtons = ({ rebindMessageId = null, floorElements = null, context = undefined } = {}) => {
         const doc = host.document;
         if (!doc) return;
@@ -91,10 +102,12 @@ export function createCoordinateFeature({ repository, root = null, capture = cap
         const inlineEnabled = settings.anchorInlineBtn !== false;
         const menuEnabled = settings.anchorMenuBtn === true;
         if (!host.enabled?.() || (!inlineEnabled && !menuEnabled)) {
-            doc.querySelectorAll('#chat .sp-anchor-btn').forEach(el => el.remove());
+            if (floorElements) Array.from(floorElements).forEach(removeFloorButtons);
+            else mountedButtons().forEach(removeButton);
             return;
         }
-        const hasExternalMenuEntry = menuEnabled && Array.from(doc.querySelectorAll('#chat .sp-anchor-btn[data-sp-anchor-entry="menu"]') || []).some(button => {
+        const hasExternalMenuEntry = menuEnabled && mountedButtons().some(button => {
+            if (button.getAttribute('data-sp-anchor-entry') !== 'menu') return false;
             const classes = String(button.className || '').split(/\s+/).filter(Boolean);
             const mes = button.closest?.('.mes');
             return classes[0] === 'sp-anchor-menu-btn' && mes && button.parentElement === mes.querySelector?.('.mes_buttons');
@@ -102,7 +115,8 @@ export function createCoordinateFeature({ repository, root = null, capture = cap
         const isTauriTavern = globalThis.__TAURITAVERN__?.abiVersion >= 1;
         const hasTrustedId = rebindMessageId !== null && rebindMessageId !== undefined && Number.isInteger(Number(rebindMessageId));
         const scanContext = context === undefined ? (host.context?.() || {}) : context;
-        const messages = floorElements ? Array.from(floorElements).filter(mes => mes.getAttribute('is_user') === 'false') : Array.from(doc.querySelectorAll('#chat .mes[is_user="false"]') || []);
+        const floors = floorElements ?? host.managedFloors?.();
+        const messages = floors ? Array.from(floors).filter(mes => mes.getAttribute('is_user') === 'false') : Array.from(doc.querySelectorAll('#chat .mes[is_user="false"]') || []);
         messages.forEach(mes => {
             const inlineTarget = isTauriTavern
                 ? mes.querySelector('.mes_buttons')
@@ -113,9 +127,9 @@ export function createCoordinateFeature({ repository, root = null, capture = cap
             const ensureButton = (entry, enabled, target, asMesButton) => {
                 const matches = buttonsFor(mes).filter(button => button.getAttribute?.('data-sp-anchor-entry') === entry);
                 const button = matches.shift();
-                matches.forEach(extra => extra.remove());
+                matches.forEach(removeButton);
                 if (!enabled) {
-                    button?.remove();
+                    if (button) removeButton(button);
                     return;
                 }
                 if (!button && !target) return;
@@ -125,11 +139,13 @@ export function createCoordinateFeature({ repository, root = null, capture = cap
                     active.type = 'button';
                     active.className = entry === 'menu' ? 'sp-anchor-menu-btn sp-anchor-btn' : 'sp-anchor-inline-btn sp-anchor-btn';
                     active.setAttribute('data-sp-anchor-entry', entry);
-                    active.addEventListener('click', event => {
+                    const click = event => {
                         event.preventDefault();
                         event.stopPropagation();
                         api.onFloorButton(mes, active);
-                    });
+                    };
+                    active.addEventListener('click', click);
+                    buttonClicks.set(active, click);
                     setButtonClass(active, 'mes_button', asMesButton);
                     if (entry === 'inline' && isTauriTavern) target.insertBefore(active, target.querySelector('.mes_edit'));
                     else target.appendChild(active);
@@ -145,7 +161,7 @@ export function createCoordinateFeature({ repository, root = null, capture = cap
                 refreshButton(mes, active, { trusted, context: scanContext });
             };
             // 未标记的旧节点可能仍带旧 runtime listener；当前实例只复用自己创建并标明入口的节点。
-            buttonsFor(mes).filter(button => !button.getAttribute?.('data-sp-anchor-entry')).forEach(button => button.remove());
+            buttonsFor(mes).filter(button => !button.getAttribute?.('data-sp-anchor-entry')).forEach(removeButton);
             ensureButton('inline', inlineEnabled, inlineTarget, isTauriTavern);
             ensureButton('menu', menuEnabled, menuTarget, true);
         });
@@ -161,7 +177,15 @@ export function createCoordinateFeature({ repository, root = null, capture = cap
         const expected = controller.snapshotRevision();
         failureNotes.clear('coordinate', failureTarget()); renderFailure();
         busyReplies.add(source.message); setReplyBusy(mes, source, true);
-        const finish = () => { busyReplies.delete(source.message); syncReplyBusy(mes); };
+        const finish = () => {
+            busyReplies.delete(source.message);
+            const floors = host.managedFloors?.();
+            if (!floors) { syncReplyBusy(mes); return; }
+            const current = host.context?.();
+            for (const floor of floors) {
+                if (floor.getAttribute('mesid') === source.mid) buttonsFor(floor).forEach(button => refreshButton(floor, button, { context: current }));
+            }
+        };
         const savedItem = savedItemFor(source.message, source.chatId);
         if (savedItem) {
             try {
@@ -251,7 +275,7 @@ export function createCoordinateFeature({ repository, root = null, capture = cap
     return {
         repository, controller, ui,
         init(meta) { if (!initialized) { initialized = true; controller.beginChat(meta); } return this; },
-        refreshSavedKeys, scanButtons, onFloorButton,
+        refreshSavedKeys, scanButtons, removeFloorButtons, onFloorButton,
         saveSpaceNote({ id, text, role }) {
             const ctx = host.context?.();
             return repository.addSpaceNote({
@@ -339,6 +363,6 @@ export function createCoordinateFeature({ repository, root = null, capture = cap
         storageUsage: async () => { const usage = await repository.checkSize(); return { ...usage, count: await repository.countItems(), bytesText: repository.formatBytes(usage.bytes) }; },
         formatBytes: bytes => repository.formatBytes(bytes),
         clearAll: async () => { const items = await repository.getAllItems(); for (const item of items) await repository.deleteItem(item.id); await refreshSavedKeys(); },
-        destroy() { controller.invalidate(); gestureCleanup?.(); host.document?.querySelectorAll?.('#chat .sp-anchor-btn').forEach(button => button.remove()); fullscreen.destroy(); ui.close(); ui.destroy(); initialized = false; },
+        destroy() { controller.invalidate(); gestureCleanup?.(); mountedButtons().forEach(removeButton); fullscreen.destroy(); ui.close(); ui.destroy(); initialized = false; },
     };
 }

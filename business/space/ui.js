@@ -37,9 +37,21 @@ export function createSpaceUi(host = {}) {
             .attr('aria-disabled', String(state !== 'idle')).prop('disabled', state === 'pending');
     };
     const pageIds = () => controllers?.repository?.pages?.() || ['1'];
+    const showDraft = draft => {
+        query('#sp-space-input')?.val?.(draft || '');
+        host.autoGrow?.(element('#sp-space-input'));
+    };
     const syncPages = () => {
         const pages = pageIds();
-        if (!pages.includes(activePage)) activePage = pages[0];
+        if (!pages.includes(activePage)) {
+            activePage = pages[0];
+            showDraft(drafts.get(activePage));
+        }
+        for (const pageId of ['1', '2']) {
+            if (pages.includes(pageId)) continue;
+            drafts.delete(pageId);
+            scrolls.delete(pageId);
+        }
         const bar = query('#sp-space-pages');
         bar?.prop?.('hidden', pages.length < 2);
         for (const id of ['1', '2']) {
@@ -54,8 +66,7 @@ export function createSpaceUi(host = {}) {
         drafts.set(activePage, String(query('#sp-space-input')?.val?.() || ''));
         scrolls.set(activePage, element('#sp-space-msgs')?.scrollTop || 0);
         activePage = pageId;
-        query('#sp-space-input')?.val?.(drafts.get(pageId) || '');
-        host.autoGrow?.(element('#sp-space-input'));
+        showDraft(drafts.get(pageId));
         host.closeActionMenus?.();
         renderHistory(controllers.chat.history());
         const messages = element('#sp-space-msgs');
@@ -93,6 +104,8 @@ export function createSpaceUi(host = {}) {
 
     const registerWidget = (widget, messageContext = {}) => {
         const wid = String(++widgetSeq);
+        const editsLine = widget.kind === 'line_widget' && Number.isInteger(widget.editIdx);
+        const lineLocator = editsLine ? messageContext.lineBaselines?.[widget.editIdx - 1] || null : null;
         widgets.set(wid, {
             kind: widget.kind,
             body: widget.body,
@@ -101,9 +114,8 @@ export function createSpaceUi(host = {}) {
             editIdx: widget.editIdx,
             owner: widget.owner,
             pointBaselines: Array.isArray(messageContext.pointBaselines) ? messageContext.pointBaselines : null,
-            lineLocator: widget.kind === 'line_widget' && Number.isInteger(widget.editIdx)
-                ? messageContext.lineBaselines?.[widget.editIdx - 1] || null
-                : null,
+            lineLocator,
+            missingLineLocator: editsLine && Array.isArray(messageContext.lineBaselines) && !lineLocator,
             legacyPointOwner: messageContext.legacyPointOwner === true,
             readOnly: messageContext.readOnly === true,
             pageId: activePage,
@@ -349,6 +361,10 @@ export function createSpaceUi(host = {}) {
                 host.toast?.('这张卡片属于之前的聊天，请在当前聊天重新生成', true);
                 return;
             }
+            if (stored.missingLineLocator) {
+                host.toast?.('这张卡没有对应的线，请在「间」按线的编号重新生成修改卡', true);
+                return;
+            }
             const actions = host.widgetActions?.() || {};
             if (stored.kind === 'schedule_widget') await actions.point?.(stored.body, $button, {
                 editIndex: stored.editIdx,
@@ -380,10 +396,15 @@ export function createSpaceUi(host = {}) {
         renderHistory,
         activePageId: () => activePage,
         switchPage,
-        resetPages: () => {
-            activePage = pageIds()[0]; drafts.clear(); scrolls.clear(); thinking = null; pageAnimation?.cancel?.();
-            query('#sp-space-input')?.val?.('');
-            host.autoGrow?.(element('#sp-space-input'));
+        resetPages: ({ preserveDrafts = false } = {}) => {
+            if (!preserveDrafts) {
+                activePage = pageIds()[0];
+                drafts.clear();
+                scrolls.clear();
+                showDraft('');
+            }
+            thinking = null;
+            pageAnimation?.cancel?.();
             syncPages();
         },
         appendMessage,

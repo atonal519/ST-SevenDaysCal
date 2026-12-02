@@ -28,9 +28,14 @@ const matchesHost = (identity, host) => !!identity?.qqjChatId && identity.hostCh
 const sameSource = (left, right) => sameHost(left, right) && left?.qqjChatId === right?.qqjChatId;
 
 const MODULE_NAMES = /千千结|千结|千人|千事/gu;
-const NO_LOOKUP = /(?:不用|无需|无须|不必|别|不要|先不|没让你)\s*(?:(?:去|帮我|再)\s*)?(?:查|看|翻|读|调取|搜索|用)|(?:不要|别|不用|无需|不必)\s*(?:用|看|查)?\s*(?:千千结|千结|千人|千事)/u;
+const NO_LOOKUP = /(?:不用|无需|无须|不必|别|不要|先不|没让你)\s*(?:(?:去|帮我|再)\s*)?(?:查|看|翻|读|调取|搜|用)|(?:^|[，,。！？?；;])\s*不\s*(?:查|搜|用)|(?:不要|别|不用|无需|不必)\s*(?:用|看|查|去|到)?\s*(?:千千结|千结|千人|千事)|(?:千千结|千结|千人|千事)[^。！？?，,]{0,12}(?:不用|先别|别|不必|不要|暂不)\s*(?:查|搜|看|用|读|翻)/u;
 const HELP = /(?:千千结|千结|千人|千事)\s*(?:(?:这个|的)\s*)?(?:插件|功能|模块|用法)?\s*(?:是什么|什么意思|(?:怎么|如何)(?:安装|配置|启用|使用|用|打开)|设置在哪|开关在哪|插件版本|能(?:不)?能读取)|(?:安装|配置|启用|更新|关闭)(?:一下)?(?:千千结|千结|千人|千事)(?:插件)?[。！!？?]?$/u;
 const NAMED_LOOKUP = /(?:查(?:看|找|阅|询|一?下|一查|查)?|核对|考证|检索|搜索|调取|翻(?:看|找|一下|一翻)|读(?:取|一读|一下)|从|根据|用|参考|看看|看一下)\s*(?:一下\s*)?(?:千千结|千结|千人|千事)|(?:千千结|千结|千人|千事)\s*(?:的?\s*)?(?:资料|记录|记载|档案|摘要|变化|状态|事项|事件|里|中|上|记了|有什么|有哪些|有记录)|(?:去|到)\s*(?:千千结|千结|千人|千事)[^。！？?，]{0,20}(?:查|看|找|有没有|是否)[^。！？?，]{0,20}(?:档案|记录|资料|摘要|事件|事项|状态)/u;
+const SEARCH_TARGET = '(?:千千结|千结|千人|千事)(?:\\s*(?:这个|的)?(?:插件|模块))?(?:\\s*(?:里面|里|中|上))?';
+const SEARCH_DESTINATION = new RegExp(SEARCH_TARGET, 'gu');
+const SEARCH_VERB = '(?:搜(?:索|一搜)?|查(?:找|看|阅|询|一查)?|翻(?:看|找)?|看(?:看)?|检索|调取)(?:\\s*一?下)?';
+const SEARCH_INSTRUCTION = new RegExp(`(?:(?:你|请|帮我|麻烦|去|到|再|先|直接)\\s*)*(?:${SEARCH_VERB}\\s*${SEARCH_TARGET}|${SEARCH_TARGET}\\s*${SEARCH_VERB})`, 'gu');
+const TOPIC_ONLY = /^(?:是有的|应该有|确实有|有的|可以吗|能查吗|帮忙|这(?:个|件事|条)|那(?:个|件事|条)|你好|早上好|晚上好|嗯|哦|好的|收到|没事|谢谢|再试试|请搜|请查|请|你|它|吧|的|呢)+$/u;
 const STORY_LOOKUP = /^(?:请(?:帮我)?|帮我|麻烦(?:你)?|能不能)?\s*(?:查(?:一下|一查|查)|查阅|翻(?:一下|看|找)|核对一下|搜一下)[^。！？?]*(?:旧楼|来源楼|历史剧情|已存(?:记忆|摘要|事件|档案)|之前发生|以前发生|(?:记得|讲过|答应过|已经发生).{0,12}(?:什么|哪|谁))/u;
 const OTHER_SOURCE = /(?:查|核对|翻|搜)(?:一?下)?\s*(?:世界书|日历|历法|刻度|日程|大纲|冷知识|坐标|天气|网络|网页|百度|谷歌|系统设置)/u;
 const CITATION = /(?:出处|来源|几楼|哪一?个?楼|源楼|哪一?层|哪一?条记录)/u;
@@ -49,14 +54,35 @@ function terms(value) {
     return [...new Set([...words.filter(word => word.length > 1), ...pairs])].slice(0, 36);
 }
 
-function lookupRequest(message, prior) {
-    if (NO_LOOKUP.test(message) || HELP.test(message)) return null;
+function namedSearchTopic(message) {
+    const topic = message.replace(HELP, '').replace(SEARCH_INSTRUCTION, ' ').replace(SEARCH_DESTINATION, ' ')
+        .split(/[，,：:。；;！？?\n]/u).map(part => part.trim()).filter(part => part && !TOPIC_ONLY.test(part)).join('，').replace(/的$/u, '').trim();
+    return /[\p{L}\p{N}]/u.test(topic) ? topic : '';
+}
+
+function sameWindowSearchTopic(recentQuestions, prior) {
+    const priorTopic = prior && namedSearchTopic(prior.query);
+    if (priorTopic) return priorTopic;
+    for (const question of recentQuestions) {
+        if (NO_LOOKUP.test(question) || CHANGE_TOPIC.test(question) || CREATIVE_REQUEST.test(question) || HELP.test(question)) break;
+        const topic = namedSearchTopic(question);
+        if (topic) return topic;
+        if (!/千千结|千结|千人|千事/u.test(question)) break;
+    }
+    return '';
+}
+
+function lookupRequest(message, prior, recentQuestions) {
     const lookupText = message.replace(/(?:[零〇一二两三四五六七八九十百]|\d)千人/gu, '');
+    const wholePlugin = /千千结/u.test(lookupText);
+    const declines = wholePlugin ? lookupText.split(/[，,。！？?；;\n]/u)
+        .some(clause => /千千结/u.test(clause) && NO_LOOKUP.test(clause)) : NO_LOOKUP.test(message);
+    if (declines || (!wholePlugin && HELP.test(message))) return null;
     const names = [];
     if (/千结/u.test(lookupText.replace(/千千结/gu, ''))) names.push('memory');
     if (/千人/u.test(lookupText)) names.push('people');
     if (/千事/u.test(lookupText)) names.push('affairs');
-    const named = names.length > 0 || /千千结/u.test(lookupText);
+    const named = names.length > 0 || wholePlugin;
     const recent = /(?:上(?:一)?[次轮回]|刚才|最近一轮)/u.test(message);
     const asksMaterial = /(?:召回|前情|提示词材料)/u.test(message) && /(?:用了|带了|纳入|注入|取材|哪些|是什么|查|看|列出)/u.test(message);
     const prompt = recent && (asksMaterial || /(?:正文|主楼)(?:实际|到底)?(?:用了|读了|带了|注入了)(?:哪些|什么|啥)/u.test(message));
@@ -65,10 +91,19 @@ function lookupRequest(message, prior) {
     const identifiesFromWorldbook = /千千结/u.test(message) && /世界书/u.test(message) && /辨认|识别|区分.{0,8}角色/u.test(message);
     const asksAvatar = /(?:^|[，。！？])\s*(?:请(?:帮我)?|帮我|我想)?\s*(?:看|看看|看一下|查看|描述)[^，。！？?]{0,20}头像|头像[^，。！？?]{0,12}(?:有吗|有没有|什么样|长什么样|是啥样|什么颜色)/u.test(message);
     const avatarPresence = /有没有(?:保存)?头像|是否(?:有|保存了?)头像|有(?:保存(?:的)?|已存(?:的)?)头像|头像(?:还在吗|有吗|有没有)/u.test(message);
-    if (prompt || identifiesFromWorldbook || asksAvatar || NAMED_LOOKUP.test(lookupText) || !OTHER_SOURCE.test(message) && STORY_LOOKUP.test(newTopic) || named && floorQuery) {
+    if (prompt || identifiesFromWorldbook || asksAvatar || wholePlugin || NAMED_LOOKUP.test(lookupText) || !OTHER_SOURCE.test(message) && STORY_LOOKUP.test(newTopic) || named && floorQuery) {
         const modules = prompt ? ['prompt'] : identifiesFromWorldbook ? ['worldbook'] : names.length ? names : asksAvatar ? ['people'] : floorQuery ? ['memory', 'affairs'] : ['memory', 'people', 'affairs'];
         const avatar = modules.includes('people') && /头像/u.test(message);
-        return { modules, query: prior?.modules.includes('people') && /这张头像/u.test(message) ? prior.query : note(message), avatar, viewAvatar: avatar && asksAvatar && !avatarPresence, prior: null };
+        let query = prior?.modules.includes('people') && /这张头像/u.test(message) ? prior.query : note(message);
+        let focusQuery = message;
+        if (wholePlugin && !prompt && !identifiesFromWorldbook && !asksAvatar) {
+            const topic = namedSearchTopic(message);
+            if (!topic && HELP.test(message)) return { help: true };
+            focusQuery = topic || (CHANGE_TOPIC.test(message) ? '' : sameWindowSearchTopic(recentQuestions, prior));
+            if (!focusQuery) return { modules, needsTopic: true };
+            query = note(focusQuery);
+        }
+        return { modules, query, focusQuery, avatar, viewAvatar: avatar && asksAvatar && !avatarPresence, prior: null };
     }
     if (!prior || CHANGE_TOPIC.test(message) || CREATIVE_REQUEST.test(message) || !FOLLOW_UP.test(message)) return null;
     const words = terms(message);
@@ -117,8 +152,10 @@ function sourceLookup(main, affairs) {
 }
 
 function rankRows(rows, query, { recent = false } = {}) {
-    const words = terms(query);
     const normalized = query.toLowerCase();
+    const literal = /^(?:[“「《"']\s*)?([\p{L}\p{N}])(?:\s*[”」》"'])?$/u.exec(normalized.trim())?.[1];
+    const quoted = [...normalized.matchAll(/[“「《"']([\p{L}\p{N}])[”」》"']/gu)].map(match => match[1]);
+    const words = [...new Set([...terms(query), ...quoted, ...(literal ? [literal] : [])])];
     const floor = /(?:第\s*)?(\d+)\s*楼/u.exec(query);
     const seq = /AI\s*#?\s*(\d+)/iu.exec(query);
     return rows.flatMap((row, index) => {
@@ -272,7 +309,7 @@ function formatModules(sections) {
             else if (!body && room > 120) body = `${label}${row.body.slice(0, room - 6).replace(/[\uD800-\uDBFF]$/, '')}…（摘录）`;
         }
         hasRows ||= !!body;
-        const rendered = `${heading}${body || '\n本轮未找到可支持该问题的已存资料。'}${problem ? `\n${problem}` : ''}`;
+        const rendered = `${heading}${body}${problem ? `\n${problem}` : body ? '' : '\n本轮未找到可支持该问题的已存资料。'}`;
         used += rendered.length + 2;
         return rendered;
     }).join('\n\n');
@@ -290,11 +327,13 @@ export function normalizeSpaceQianQianJieEvidence(value) {
 }
 
 export function createSpaceQianQianJieReader({ globalRef = globalThis, contextProvider, timeoutMs = QIANQIANJIE_READ_TIMEOUT_MS } = {}) {
-    return async ({ message, target, ctx, priorEvidence, signal }) => {
+    return async ({ message, target, ctx, priorEvidence, recentQuestions = [], signal }) => {
         const host = captureQianQianJieHostIdentity(ctx);
         const prior = normalizeSpaceQianQianJieEvidence(priorEvidence);
-        const request = lookupRequest(message, prior && matchesHost(prior.identity, host) ? prior : null);
+        const request = lookupRequest(message, prior && matchesHost(prior.identity, host) ? prior : null, recentQuestions);
         if (!request || signal?.aborted) return null;
+        if (request.help) return { material: '【千千结使用说明】可以在「间」点名千千结并说出要查的主题。千结可查剧情记忆和变化，千人可查人物档案和状态，千事可查事件、事项及关系。按用户问的部分解释即可。这一轮只解释用法，尚未读取聊天存档。' };
+        if (request.needsTopic) return { material: '【千千结查阅状态】已收到查阅请求，当前窗口没有明确的查阅主题。请问用户想查什么。' };
         const current = () => !signal?.aborted && sameHost(host, captureQianQianJieHostIdentity(contextProvider?.() || ctx));
         if (!host.hostChatId || ctx.groupId || ctx.group_id || (target?.chatId && target.chatId !== host.hostChatId) || !current()) {
             return { material: unavailable(request.modules, '当前单聊身份不可核对。') };
@@ -332,7 +371,7 @@ export function createSpaceQianQianJieReader({ globalRef = globalThis, contextPr
             const needsLongMemory = request.modules.includes('memory') && /时间锚|未结线索|未结事项|开放线索|没结的线索/u.test(message);
             const [rawAffairs, context, prompt, avatars, worldbook, historicMemory] = await Promise.all([
                 request.modules.includes('affairs') && usableBridge(qianshi, 'qqj-qianshi-backend-bridge') ? read(() => qianshi.getSnapshot()) : null,
-                request.modules.includes('memory') && typeof bridge.readContext === 'function' ? read(() => bridge.readContext({ query, focusQuery: message, entityIds: namedIds, participantNames: [ctx.name1, ctx.name2].filter(Boolean), maxCharacters: MAX_EVIDENCE, maxSummaries: 10, summaryCharacters: 3000 })) : null,
+                request.modules.includes('memory') && typeof bridge.readContext === 'function' ? read(() => bridge.readContext({ query, focusQuery: request.focusQuery || message, entityIds: namedIds, participantNames: [ctx.name1, ctx.name2].filter(Boolean), maxCharacters: MAX_EVIDENCE, maxSummaries: 10, summaryCharacters: 3000 })) : null,
                 request.modules.includes('prompt') && typeof bridge.getPromptSnapshot === 'function' ? read(() => bridge.getPromptSnapshot()) : null,
                 request.avatar && namedIds.length && typeof bridge.getPeopleAvatars === 'function' ? read(() => bridge.getPeopleAvatars(namedIds)) : null,
                 request.modules.includes('worldbook') && typeof bridge.readWorldInfo === 'function' ? read(() => bridge.readWorldInfo()) : null,

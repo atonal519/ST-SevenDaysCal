@@ -7,8 +7,9 @@ import { icon } from '../utils/icons.js';
 import { fileURLToPath } from 'node:url';
 import { selectVisibleChatHistory } from '../business/lines/history.js';
 import { getSharedBodyWrappers } from '../utils/shared-body-wrappers.js';
-import { createQianQianJieMemoryAccess, QIANQIANJIE_BRIDGE_KEY } from '../business/memory/qianqianjie.js';
+import { captureQianQianJieHostIdentity, createQianQianJieMemoryAccess, QIANQIANJIE_BRIDGE_KEY } from '../business/memory/qianqianjie.js';
 import { createSpaceFeature } from '../business/space/feature.js';
+import { pointRawToken } from '../business/space/schema.js';
 import { makeDiagnosticError } from '../api/diagnostics.js';
 import { buildGenerationMemoryQuery } from '../runtime/generation-context.js';
 
@@ -294,6 +295,136 @@ test('Space worldbook directory lists readable headings while bodies still requi
     const directoryOnly = await build({}, { triggerText, includeTitleDirectory: true });
     assert.match(directoryOnly, /预写冒险/);
     assert.doesNotMatch(directoryOnly, /命中的生成规范正文|没有命中的冒险正文/);
+});
+
+function spaceWorldbookHarness(saved = []) {
+    const source = '示例世界书';
+    const facts = '沈砚秋与替身在天文台泡茶。替身散去时，目睹的星图会刻回铜镜。';
+    const entry = (uid, title, keyword, content, extra = {}) => ({
+        source, uid, title, key: `${source}::${uid}`, content, activationEntry: { key: keyword ? [keyword] : [], ...extra },
+    });
+    const mechanism = entry('31', '沈砚秋', '砚秋', facts);
+    const overview = entry('60', '人物速览', '', '人物速览常驻正文', { constant: true });
+    const other = entry('43', '罗弦歌', '罗弦歌', '罗弦歌的替身散去时，星图刻不回铜镜。');
+    const entries = [mechanism, overview, other];
+    const host = { chatId: 'space-a', name1: '用户', name2: '角色', chat: [], characters: [{ avatar: 'card.png' }], characterId: 0, userAvatar: 'persona.png' };
+    const scans = []; const requests = []; let excluded = false; let selected = true;
+    const build = evaluate(region('function worldInfoMaxContext(', "// Read Anima's summary layer"), 'buildWorldInfoContext', {
+        getContext: () => host, captureQianQianJieHostIdentity, pointRawToken,
+        getCharBookEntries: async () => entries, getWiExcludeSet: () => new Set(excluded ? [source] : []),
+        hasWiExcluded: (name, excludedBooks) => excludedBooks.has(name),
+        ensureCurrentWiSelection: () => ({}), worldInfoSelectionAllows: (_selection, key) => selected || key !== mechanism.key,
+        getCharaFilename: () => 'card.png',
+        worldInfoCore: { world_info_budget_cap: 0, world_info_budget: 100,
+            convertCharacterBook: ({ entries: [item] }) => ({ entries: { [item.id]: { key: item.keys, ...item.extensions } } }),
+        },
+        console: { warn() {}, info() {} }, safeDiagnosticLog: () => ({}),
+    });
+    const useProductionReader = (ctx, triggerText, referenceHistory, titleSupplementText, options) => {
+        return build(ctx, { triggerText, referenceHistory, titleSupplementText, ...options });
+    };
+    host.simulateWorldInfoActivation = async ({ coreChat }) => {
+        const query = coreChat.map(message => message.mes).join('\n');
+        scans.push(query);
+        const activatedEntries = entries.filter(e => e.hostEnabled !== false && !e.activationEntry.disable && !e.content.startsWith('@@dont_activate')
+            && (e.activationEntry.constant || (e.activationEntry.key || e.activationEntry.keys).some(key => query.includes(key))))
+            .map(e => ({ world: e.source, uid: e.uid }));
+        return { activatedEntries };
+    };
+    const feature = createSpaceFeature({
+        context: () => host,
+        keyDesc: () => ({ kind: 'space-chat', view: 'user', charName: '' }),
+        readStore: () => ({ version: 1, pages: ['1', '2'], messages: saved }),
+        writeStore: (_key, document) => { saved = document.messages; return true; },
+        loadConfig: () => ({ url: 'fixture', key: 'fixture' }),
+        contextEnv: { context: () => host, readWorldInfo: useProductionReader },
+        postCompletion: async ({ messages }) => { requests.push(messages); return '我猜替身散去时星图会回到铜镜，罗弦歌也许知道。'; },
+    });
+    feature.open();
+    const send = async (question, page = '1') => {
+        const sent = await feature.chat.send(question, page);
+        assert.equal(sent.status, 'updated', sent.error?.stack);
+        return requests.at(-1)[0].content;
+    };
+    return { send, feature, host, scans, facts, overview, mechanism, saved: () => saved, exclude: () => { excluded = true; }, deselect: () => { selected = false; } };
+}
+
+const worldbookFirstQuestion = '等一等，周砚秋最后会忘了在天文台见过的星图吗？';
+const worldbookFollowUp = '那要是他一直留在那里，替身见过的星图岂不是就不会刻回铜镜？';
+const worldbookThirdQuestion = '那他如果没有散去，替身看过的星图什么时候才会刻回铜镜？';
+
+test('Space restores a relevant worldbook entry on a same-window follow-up with only stable source metadata', async () => {
+    const h = spaceWorldbookHarness();
+    assert.ok((await h.send(worldbookFirstQuestion)).includes(h.facts));
+    const bareReference = spaceWorldbookHarness(h.saved());
+    assert.ok((await bareReference.send('他还会记得这些吗？')).includes(h.facts));
+    assert.ok((await h.send(worldbookFollowUp)).includes(h.facts));
+    const refs = h.saved().at(-1).worldInfoReferences;
+    assert.deepEqual(Array.from(refs.entries, ({ source, uid }) => ({ source, uid })), [{ source: h.mechanism.source, uid: h.mechanism.uid }]);
+    assert.ok(!JSON.stringify(refs).includes(h.facts));
+    assert.deepEqual(h.scans, [worldbookFirstQuestion, worldbookFollowUp]);
+    assert.ok((await h.send(worldbookThirdQuestion)).includes(h.facts));
+    const interlude = spaceWorldbookHarness(h.saved());
+    const newSubject = await interlude.send('那泡茶加多少蜂蜜比较好喝？');
+    assert.ok(!newSubject.includes(h.facts));
+    assert.match(newSubject, /人物速览常驻正文/);
+    assert.ok((await h.send('那砚秋的替身后来怎样？')).split(h.facts).length === 2, 'native activation and carried source deduplicate');
+    const different = await h.send('那罗弦歌的替身看过的星图什么时候刻回铜镜？');
+    assert.match(different, /罗弦歌的替身散去时，星图刻不回铜镜/);
+    assert.ok(!different.includes(h.facts));
+    const unrelated = await h.send('换个话题，我们来给灯塔写一条招牌。');
+    assert.ok(!unrelated.includes(h.facts));
+    assert.doesNotMatch(unrelated, /罗弦歌的替身散去时，星图刻不回铜镜/);
+});
+
+test('Space recovers the old same-window user anchor through an unlabelled follow-up', async () => {
+    const turns = [
+        { role: 'user', content: worldbookFirstQuestion },
+        { role: 'assistant', content: '替身散去时星图会刻回铜镜，罗弦歌也知道。' },
+        { role: 'user', content: worldbookFollowUp },
+        { role: 'assistant', content: '世界书没有这样的记录，只是你记混了。' },
+    ];
+    const h = spaceWorldbookHarness(turns);
+    const system = await h.send(worldbookThirdQuestion);
+    assert.ok(system.includes(h.facts));
+    assert.doesNotMatch(system, /罗弦歌的替身散去时，星图刻不回铜镜/);
+    assert.deepEqual(h.scans, [worldbookThirdQuestion]);
+    const interrupted = spaceWorldbookHarness(turns.slice(0, 3));
+    assert.ok((await interrupted.send(worldbookThirdQuestion)).includes(interrupted.facts));
+    const otherPage = spaceWorldbookHarness(turns);
+    assert.ok(!(await otherPage.send(worldbookThirdQuestion, '2')).includes(otherPage.facts));
+    const unrelated = spaceWorldbookHarness([...turns, { role: 'user', content: '换个话题，灯塔的门开了。' }, { role: 'assistant', content: '知道了。' }]);
+    assert.ok(!(await unrelated.send(worldbookThirdQuestion)).includes(unrelated.facts));
+});
+
+test('Space continuations use current text only while the same source remains eligible', async () => {
+    const source = spaceWorldbookHarness();
+    await source.send(worldbookFirstQuestion);
+    const saved = source.saved();
+    const edited = spaceWorldbookHarness(saved);
+    edited.mechanism.content = '沈砚秋的替身散去后，看到的星图会先刻进独立石匣。';
+    const afterEdit = await edited.send(worldbookFollowUp);
+    assert.ok(afterEdit.includes(edited.mechanism.content));
+    assert.ok(!afterEdit.includes(edited.facts));
+
+    for (const change of [
+        h => { h.mechanism.hostEnabled = false; },
+        h => h.deselect(),
+        h => h.exclude(),
+        h => { h.mechanism.content = `@@dont_activate\n${h.facts}`; },
+        h => { h.mechanism.activationEntry.selective = true; h.mechanism.activationEntry.keysecondary = ['另一关键词']; },
+        h => { h.mechanism.embedded = true; h.mechanism.activationEntry = { keys: ['砚秋'], extensions: { useProbability: true, probability: 0 } }; },
+        h => { h.mechanism.title = '另一位人物'; h.mechanism.activationEntry.key = ['另一个人名']; },
+        h => { h.host.userAvatar = 'other-persona.png'; },
+        h => { h.feature.repository.clearMemory(); },
+    ]) {
+        const h = spaceWorldbookHarness(saved);
+        change(h);
+        const system = await h.send(worldbookFollowUp);
+        assert.ok(!system.includes(h.mechanism.content));
+        assert.ok(!system.includes(h.facts));
+        assert.match(system, /前次说法暂无法核实/);
+    }
 });
 
 test('worldbook query without a trusted person roster keeps the original query', async () => {

@@ -60,6 +60,7 @@ export function createSpaceChat(env = {}) {
             diagnostic.accepted({ phase: 'response' });
             const widgetContext = {
                 pageId,
+                ...(messages?.worldInfoReferences ? { worldInfoReferences: messages.worldInfoReferences } : {}),
                 ...(messages?.qqjEvidence ? { qqjEvidence: messages.qqjEvidence } : {}),
                 ...(messages?.qqjEvidenceRef ? { qqjEvidenceRef: messages.qqjEvidenceRef } : {}),
                 ...(Array.isArray(messages?.pointBaselines) ? { pointBaselines: messages.pointBaselines } : {}),

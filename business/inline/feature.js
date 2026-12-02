@@ -11,6 +11,12 @@ export function createInlineFeature(env = {}) {
     const extensionSettings = env.extensionSettings || {};
     const doc = env.documentRef || globalThis.document;
     const win = env.windowRef || globalThis.window;
+    const tauri = win?.__TAURITAVERN__;
+    const chatSurface = tauri?.api?.chatSurface;
+    const managed = chatSurface?.isManagedOwnershipRequired?.() === true;
+    const mountedFloors = new Map();
+    const openByMessage = new WeakMap();
+    let registration;
     let inlineObserver = null;
     let chatObserver = null;
     let refreshTimer = null;
@@ -131,7 +137,10 @@ export function createInlineFeature(env = {}) {
         const delta = currentTop - pending.top;
         const maxScroll = Math.max(0, scrollHeight - clientHeight);
         const nextScroll = Math.min(maxScroll, Math.max(0, scrollTop + delta));
-        if (Math.abs(delta) >= 0.5 && Math.abs(nextScroll - scrollTop) >= 0.5) pending.chat.scrollTop = nextScroll;
+        if (Math.abs(delta) >= 0.5 && Math.abs(nextScroll - scrollTop) >= 0.5) {
+            if (managed) getContext().scrollChatSurfaceTo?.({ top: nextScroll, behavior: 'instant' });
+            else pending.chat.scrollTop = nextScroll;
+        }
         pending.framesLeft -= 1;
         if (pending.framesLeft <= 0) cancelExpandScroll();
         else pending.frame = requestFrame(() => runExpandScrollFrame(pending));
@@ -356,10 +365,11 @@ export function createInlineFeature(env = {}) {
         const chatId = getContext().chatId ?? null;
         if (chatId === renderedChatId) return;
         cancelExpandScroll();
+        renderedBoxes.forEach(removeRenderedBox);
         renderedBoxes.clear();
         renderedChatId = chatId;
     };
-    const renderedBoxKey = el => `${el.getAttribute('is_user') === 'true' ? 'user' : 'assistant'}:${el.getAttribute('mesid') ?? ''}`;
+    const renderedBoxKey = el => managed ? el : `${el.getAttribute('is_user') === 'true' ? 'user' : 'assistant'}:${el.getAttribute('mesid') ?? ''}`;
     const syncRenderedOpen = rendered => {
         if (!rendered?.node) return;
         if (typeof rendered.node.open === 'boolean') rendered.open = rendered.node.open;
@@ -371,13 +381,19 @@ export function createInlineFeature(env = {}) {
     const releaseRenderedBox = rendered => {
         if (!rendered) return;
         syncRenderedOpen(rendered);
+        rendered.unbindToggle?.();
         if ($ && rendered.surface) $(rendered.surface).off();
+        delete rendered.unbindToggle;
         delete rendered.node;
         delete rendered.host;
         delete rendered.root;
         delete rendered.surface;
         delete rendered.html;
         delete rendered.isLatest;
+    };
+    const removeRenderedBox = rendered => {
+        rendered?.host?.remove();
+        releaseRenderedBox(rendered);
     };
     const getRoots = () => [...renderedBoxes.values()].map(rendered => rendered.root)
         .filter(root => root && root.host.isConnected !== false);
@@ -395,6 +411,10 @@ export function createInlineFeature(env = {}) {
     const clear = () => {
         cancelExpandScroll();
         syncRenderedChat();
+        if (managed) {
+            for (const el of mountedFloors.keys()) unmount(el);
+            return;
+        }
         renderedBoxes.forEach(releaseRenderedBox);
         doc?.querySelectorAll?.('#chat ' + BOX_SELECTOR)?.forEach(el => el.remove());
         clearLegacy();
@@ -436,6 +456,14 @@ export function createInlineFeature(env = {}) {
     };
     const unmount = el => {
         if (pendingExpandScroll && (messageFor(pendingExpandScroll.summary) === el || el?.contains?.(pendingExpandScroll.summary))) cancelExpandScroll();
+        if (managed) {
+            const rendered = renderedBoxes.get(el);
+            removeRenderedBox(rendered);
+            const message = mountedFloors.get(el)?.message;
+            if (message && rendered) openByMessage.set(message, { open: rendered.open, regions: rendered.regions, items: rendered.items });
+            renderedBoxes.delete(el);
+            return;
+        }
         syncRenderedChat();
         releaseRenderedBox(renderedBoxes.get(renderedBoxKey(el)));
         el?.querySelectorAll?.(BOX_SELECTOR)?.forEach(box => box.remove());
@@ -465,7 +493,7 @@ export function createInlineFeature(env = {}) {
         const html = isUser
             ? (recall && !recall.calendar ? '<div class="sp-inline-box sp-dash sp-inline-box-ro"><div class="sp-dash-summary sp-dash-summary-flat">历法未知 / 日期未知</div></div>' : env.buildUserRecall?.(snap, isLatest, recall?.calendar))
             : composeInlineBox(snap, isLatest, floorClock, floor, coldItems);
-        const boxes = directBoxes(msg);
+        const boxes = directBoxes(tauri ? msg.parentElement : msg);
         const rendered = renderedBoxes.get(renderKey);
         syncRenderedOpen(rendered);
         if (!html) { releaseRenderedBox(rendered); boxes.forEach(box => box.remove()); return; }
@@ -485,18 +513,20 @@ export function createInlineFeature(env = {}) {
         holder.innerHTML = html;
         const box = holder.firstElementChild;
         if (!box) return;
-        if (typeof box.open === 'boolean') box.open = rendered?.open === true;
+        const openState = rendered || (managed ? openByMessage.get(mountedFloors.get(el)?.message) : null);
+        if (typeof box.open === 'boolean') box.open = openState?.open === true;
         box.querySelectorAll(':scope > .sp-dash-body > details.sp-dash-region[data-seg]').forEach(region => {
             const seg = region.getAttribute('data-seg');
-            if (Object.hasOwn(rendered?.regions || {}, seg)) region.open = rendered.regions[seg] === true;
+            if (Object.hasOwn(openState?.regions || {}, seg)) region.open = openState.regions[seg] === true;
         });
         box.querySelectorAll('details.sp-alm-event[data-alm-id]').forEach(item => {
             const id = item.getAttribute('data-alm-id');
-            if (id && Object.hasOwn(rendered?.items || {}, id)) item.open = rendered.items[id] === true;
+            if (id && Object.hasOwn(openState?.items || {}, id)) item.open = openState.items[id] === true;
         });
         let host, root, surface;
         if (reusable) {
             ({ host, root, surface } = reusable);
+            reusable.unbindToggle?.();
             surface.replaceChildren(box);
         } else {
             host = doc.createElement('div');
@@ -519,14 +549,19 @@ export function createInlineFeature(env = {}) {
             surface.appendChild(box);
             root.appendChild(surface);
         }
-        const nextRendered = { node: box, host, root, surface, html, isLatest, open: box.open === true, regions: rendered?.regions, items: rendered?.items };
-        renderedBoxes.set(renderKey, nextRendered);
-        box.addEventListener('toggle', () => {
+        const onToggle = () => {
             const current = renderedBoxes.get(renderKey);
             if (current?.node === box) current.open = box.open === true;
+        };
+        box.addEventListener('toggle', onToggle);
+        renderedBoxes.set(renderKey, {
+            node: box, host, root, surface, html, isLatest, open: box.open === true,
+            regions: openState?.regions, items: openState?.items,
+            unbindToggle: () => box.removeEventListener?.('toggle', onToggle),
         });
         if (!reusable) {
-            msg.appendChild(host);
+            if (tauri) msg.after(host);
+            else msg.appendChild(host);
             if ($) {
                 initScheduleStripDelegation(surface);
                 initRegionCollapseDelegation(surface);
@@ -535,6 +570,79 @@ export function createInlineFeature(env = {}) {
             for (const bind of rootBinders.values()) bind(surface);
         }
         env.syncTheme?.(root, box);
+    };
+    const currentMessage = (element, lease, chat) => {
+        const floor = Number(element.getAttribute('mesid') ?? lease.mesid);
+        const message = chat?.[floor];
+        if (!lease.message) lease.message = message;
+        return message && lease.message === message ? { floor, message } : null;
+    };
+    const getManagedFloors = () => {
+        if (!managed) return null;
+        const chat = getContext().chat;
+        return [...mountedFloors].filter(([el, lease]) => !lease.signal.aborted && currentMessage(el, lease, chat))
+            .map(([el]) => el);
+    };
+    const recomputeManaged = ({ element = null, freezeSnapshots = false } = {}) => {
+        // The mounted projection can be scrolled away from the latest messages.
+        const chat = getContext().chat || [];
+        const depth = computeRenderDepth();
+        const ignoreSystem = ignoreHidden();
+        let latest = -1;
+        let first = 0;
+        let seen = 0;
+        let depthStart = 0;
+        for (let floor = chat.length - 1; floor >= 0; floor--) {
+            const message = chat[floor];
+            if (!message) continue;
+            if (latest < 0 && !message.is_system) latest = floor;
+            if (depth > 0 && !message.is_user && !(ignoreSystem && message.is_system)) {
+                seen++;
+                if (seen === depth) depthStart = floor;
+                if (seen > depth) first = depthStart;
+            }
+            if (latest >= 0 && (depth === 0 || seen > depth)) break;
+        }
+        const enabled = pluginEnabled() && getSettings().inlineRenderEnabled !== false;
+        const renderFloor = (lease, el) => {
+            if (!lease || lease.signal.aborted) return;
+            const source = currentMessage(el, lease, chat);
+            if (!source) return;
+            if (enabled && source.floor >= first && !source.message.is_system) {
+                mount(el, source.floor === latest, { freezeSnapshots });
+            } else unmount(el);
+        };
+        if (element) renderFloor(mountedFloors.get(element), element);
+        else mountedFloors.forEach(renderFloor);
+    };
+    const registerChatSurface = () => {
+        if (!managed || registration) return;
+        const refreshCoordinate = element => {
+            const lease = mountedFloors.get(element);
+            if (lease && !lease.signal.aborted && currentMessage(element, lease, getContext().chat)) {
+                env.coordinateChanged?.({ floors: [element] });
+            }
+        };
+        registration = chatSurface.registerParticipant({
+            id: 'st-sevendayscal/inline',
+            protocolVersion: 1,
+            didMount({ element, mesid, signal }) {
+                const lease = { mesid, signal };
+                mountedFloors.set(element, lease);
+                recomputeManaged({ element });
+                refreshCoordinate(element);
+                return () => {
+                    if (mountedFloors.get(element) !== lease) return;
+                    unmount(element);
+                    mountedFloors.delete(element);
+                    env.coordinateUnmount?.(element);
+                };
+            },
+            didCommitContent({ element }) {
+                recomputeManaged({ element });
+                refreshCoordinate(element);
+            },
+        });
     };
     const ensureInlineObserver = () => {
         if (inlineObserver || typeof globalThis.IntersectionObserver !== 'function') return;
@@ -548,6 +656,7 @@ export function createInlineFeature(env = {}) {
         }, { root: null, rootMargin: '200px 0px', threshold: 0 });
     };
     const recompute = (shared = null) => {
+        if (managed) { recomputeManaged({ freezeSnapshots: shared?.freezeSnapshots !== false }); return; }
         if (!pluginEnabled() || getSettings().inlineRenderEnabled === false) { clear(); return; }
         ensureInlineObserver();
         const current = shared?.window || computeWindow(shared?.floors);
@@ -598,6 +707,7 @@ export function createInlineFeature(env = {}) {
     const init = () => {
         if (initialized) return;
         initialized = true;
+        if (managed) return;
         ensureInlineObserver();
         bindChatObserver();
         if (!delegated) {
@@ -620,5 +730,5 @@ export function createInlineFeature(env = {}) {
         clear();
         renderedBoxes.clear();
     };
-    return { init, refresh, clear, destroy, computeWindow, mount, unmount, computeRenderDepth, bindRoots, getRoots };
+    return { init, refresh, clear, destroy, computeWindow, mount, unmount, computeRenderDepth, bindRoots, getRoots, getManagedFloors, registerChatSurface };
 }

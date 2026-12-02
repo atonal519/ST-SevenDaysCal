@@ -95,6 +95,7 @@ function stripSpaceLocalReferences(value) {
         delete message.coordinateNote;
         delete message.qqjEvidence;
         delete message.qqjEvidenceRef;
+        delete message.worldInfoReferences;
     }
     return value;
 }

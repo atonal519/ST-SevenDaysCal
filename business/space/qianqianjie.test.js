@@ -80,11 +80,54 @@ function fixture({ globalSelected = false } = {}) {
 test('ordinary conversation, plugin questions and explicitly declined lookup never access QQJ', async () => {
     const h = fixture({ globalSelected: true });
     const space = h.open();
-    for (const question of ['随便聊聊故事怎么开头', '侦探正在调查失踪案，给他想个动机', '帮我检查这段有没有错别字', '千千结这个插件怎么用？', '不用查千结，想个钟楼开场', '上次正文写了他用过钥匙，你觉得怎样续写？', '一千人里选他当主角']) {
+    for (const question of ['随便聊聊故事怎么开头', '侦探正在调查失踪案，给他想个动机', '帮我检查这段有没有错别字', '不用查千结，想个钟楼开场', '别去千千结插件里搜雁星堡', '上次正文写了他用过钥匙，你觉得怎样续写？', '一千人里选他当主角']) {
         assert.equal((await space.chat.send(question)).status, 'updated');
         assert.doesNotMatch(h.requests.at(-1)[0].content, /本轮按需查询|普通来源可继续使用/);
     }
+    await space.chat.send('千千结这个插件怎么用？');
+    assert.match(h.requests.at(-1)[0].content, /千千结使用说明[\s\S]*尚未读取聊天存档/);
     assert.deepEqual(h.calls, []);
+});
+
+test('naming QQJ looks up the current or same-window user topic, including a failed lookup in older history', async () => {
+    const h = fixture({ globalSelected: true });
+    const bridge = h.globals.qqj_v3_public_bridge_v1;
+    h.snapshot.memory.floors.push({ floorId: 'yanxing-lantern', messageIndex: 53, assistantSeq: 14, summary: '雁星堡的巡灯令已经交接。' });
+    h.snapshot.memory.floors.push({ floorId: 'lanqiao-arrival', messageIndex: 54, assistantSeq: 15, summary: '蓝乔到了银渡口。' });
+    bridge.readContext = async options => { h.calls.push(options); return { status: 'ready', identity: h.identity, actors: [] }; };
+    const opening = [
+        { role: 'user', content: '雁星堡的巡灯令交接写到一半了，还能接着查那一段吗？' },
+        { role: 'assistant', content: '此前记下了交接的哪一段？' },
+    ];
+    const first = '麻烦查一下千千结，雁星堡那段应该记着。';
+    const setHistory = messages => h.stores.set('chat-a', { version: 1, pages: ['1', '2'], messages });
+    setHistory(opening);
+    await h.open().chat.send(first);
+    assert.match(h.requests.at(-1)[0].content, /宿主第 53 楼[\s\S]*雁星堡的巡灯令已经交接/);
+    for (const followUp of ['请到千千结模块中检索', '千千结吧？']) {
+        setHistory([...opening, { role: 'user', content: first }, { role: 'assistant', content: '这次没有读到档案。' }]);
+        await h.open().chat.send(followUp);
+        const query = h.calls.findLast(call => call?.focusQuery);
+        assert.match(query.focusQuery, /雁星堡/);
+        assert.doesNotMatch(query.query, /千千结|没有读到档案|检索|查一下/);
+        assert.match(h.requests.at(-1)[0].content, /雁星堡的巡灯令已经交接/);
+    }
+    const before = h.calls.length;
+    await h.open().chat.send('千千结', '2');
+    assert.equal(h.calls.length, before);
+    assert.match(h.requests.at(-1)[0].content, /请问用户想查什么/);
+    await h.open().chat.send('千千结：北馆的新钟是谁买的？');
+    assert.match(h.calls.findLast(call => call?.focusQuery).focusQuery, /北馆/);
+    assert.doesNotMatch(h.requests.at(-1)[0].content, /雁星堡的巡灯令已经交接/);
+    assert.match(h.requests.at(-1)[0].content, /本轮未找到可支持该问题的已存资料/);
+    await h.open().chat.send('千千结模块怎么用？能不能到千千结里查一下「蓝乔」？');
+    assert.match(h.calls.findLast(call => call?.focusQuery).focusQuery, /蓝乔/);
+    assert.match(h.requests.at(-1)[0].content, /蓝乔到了银渡口/);
+    assert.doesNotMatch(h.requests.at(-1)[0].content, /雁星堡的巡灯令已经交接/);
+    delete h.globals.qqj_v3_public_bridge_v1;
+    await h.open().chat.send('千千结：北馆的新钟是谁买的？');
+    assert.match(h.requests.at(-1)[0].content, /当前没有可用的千千结只读接口/);
+    assert.doesNotMatch(h.requests.at(-1)[0].content, /本轮未找到可支持该问题的已存资料/);
 });
 
 test('explicit lookup selects the three saved sources and keeps host floor, AI order and private attribution distinct', async () => {

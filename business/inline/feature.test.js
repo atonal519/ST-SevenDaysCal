@@ -35,6 +35,11 @@ class Node {
         return this.children.flatMap(child => [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)]);
     }
     appendChild(child) { child.parentNode = this; this.children.push(child); return child; }
+    after(child) {
+        child.parentNode = this.parentNode;
+        this.parentNode.children.splice(this.parentNode.children.indexOf(this) + 1, 0, child);
+    }
+    get parentElement() { return this.parentNode; }
     replaceChildren(...children) {
         this.children.forEach(child => { child.parentNode = null; });
         this.children = [];
@@ -42,7 +47,10 @@ class Node {
     }
     addEventListener() {}
     contains(node) { return this === node || this.children.some(child => child.contains(node)); }
-    remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(child => child !== this); }
+    remove() {
+        if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(child => child !== this);
+        this.parentNode = null;
+    }
     set innerHTML(value) {
         this._innerHTML = value;
         const tag = value.match(/^\s*<([a-z]+)/)?.[1] || 'div';
@@ -119,6 +127,88 @@ test('updates retain the styled root, and remount restores the details state', (
     assert.equal(feature.getRoots().length, 0);
     feature.mount(message, true);
     assert.equal(renderedBox(message).open, true);
+});
+
+test('TT static mounts the card after the message text and keeps it through streaming writes', () => {
+    const { feature, message } = userHarness({ windowRef: { __TAURITAVERN__: { abiVersion: 1 } } });
+    const content = message.querySelector('.mes_text');
+    const media = message.appendChild(new Node('mes_media_wrapper'));
+    feature.mount(message, true);
+    const host = message.querySelector('.sp-inline-host');
+    assert.ok(host);
+    assert.deepEqual(message.children, [content, host, media]);
+    const details = host.shadowRoot.querySelector('.sp-inline-box');
+    details.open = true;
+    content.innerHTML = '<p>流式正文</p>';
+    feature.mount(message, true);
+    assert.equal(message.querySelector('.sp-inline-host'), host);
+    assert.equal(details.open, true);
+});
+
+test('TT managed renders only mounted leases using the complete chat and releases them synchronously', () => {
+    let participant;
+    const context = { chatId: 'managed', chat: [{}, { is_user: true }, {}, { is_user: true }, { is_system: true }] };
+    const settings = { inlineRenderEnabled: true, inlineRenderDepth: 1 };
+    const calls = { register: 0, read: [], frozen: [], coordinate: [], release: [] };
+    const { feature } = userHarness({
+        documentRef: { createElement, querySelector() { assert.fail('managed mode must not start a chat watcher'); } },
+        windowRef: { __TAURITAVERN__: { api: { chatSurface: { protocolVersion: 1, isManagedOwnershipRequired: () => true, registerParticipant(definition) { calls.register++; participant = definition; return {}; } } } } },
+        getContext: () => context, getSettings: () => settings,
+        readSnapshot: floor => { calls.read.push(floor); return {}; },
+        freezeSnapshot: floor => { calls.frozen.push(floor); return {}; },
+        buildUserRecall: (_snapshot, latest) => `<details class="sp-inline-box">${latest ? 'live' : 'snapshot'}</details>`,
+        coordinateChanged: ({ floors }) => calls.coordinate.push(...floors),
+        coordinateUnmount: element => calls.release.push(element),
+    });
+    feature.init();
+    feature.registerChatSurface();
+    feature.registerChatSurface();
+    assert.equal(calls.register, 1);
+    assert.equal(participant.protocolVersion, 1);
+    const mountFloor = mesid => {
+        const element = new Node('mes', { mesid: String(mesid), is_user: 'true' });
+        const content = element.appendChild(new Node('mes_text'));
+        const lifetime = new AbortController();
+        const cleanup = participant.didMount({ element, content, mesid, signal: lifetime.signal });
+        return { element, content, cleanup: () => { lifetime.abort(); cleanup(); } };
+    };
+    const old = mountFloor(1);
+    assert.equal(old.element.querySelector('.sp-inline-host'), null);
+    assert.deepEqual(calls.frozen, []);
+    settings.inlineRenderDepth = 2;
+    feature.refresh(true);
+    assert.match(old.element.querySelector('.sp-inline-host').shadowRoot.querySelector('.sp-inline-box')._innerHTML, /snapshot/);
+    const current = mountFloor(3);
+    const details = current.element.querySelector('.sp-inline-host').shadowRoot.querySelector('.sp-inline-box');
+    assert.match(details._innerHTML, /live/);
+    details.open = true;
+    current.content.innerHTML = '<p>流式正文</p>';
+    assert.equal(details.open, true);
+    assert.deepEqual(calls.frozen, []);
+    feature.refresh(true);
+    assert.deepEqual(calls.frozen, ['3']);
+    current.cleanup();
+    assert.equal(current.element.querySelector('.sp-inline-host'), null);
+    const replacement = mountFloor(3);
+    assert.equal(replacement.element.querySelector('.sp-inline-host').shadowRoot.querySelector('.sp-inline-box').open, true);
+    current.cleanup();
+    assert.equal(feature.getRoots().length, 2);
+    participant.didCommitContent({ element: replacement.element, signal: new AbortController().signal });
+    assert.deepEqual(calls.coordinate, [old.element, current.element, replacement.element, replacement.element]);
+    assert.deepEqual(calls.release, [current.element]);
+    settings.inlineRenderEnabled = false;
+    feature.refresh(true);
+    assert.equal(feature.getRoots().length, 0);
+    settings.inlineRenderEnabled = true;
+    feature.refresh(true);
+    assert.equal(replacement.element.querySelector('.sp-inline-host').shadowRoot.querySelector('.sp-inline-box').open, true);
+
+    context.chatId = 'different-chat';
+    context.chat = context.chat.map(message => ({ ...message }));
+    const nextChat = mountFloor(3);
+    replacement.cleanup();
+    assert.equal(nextChat.element.querySelector('.sp-inline-host').shadowRoot.querySelector('.sp-inline-box').open, false);
+    assert.equal(feature.getRoots().length, 1);
 });
 
 test('scrolling away retains the mounted root until its floor leaves the render-depth window', () => {

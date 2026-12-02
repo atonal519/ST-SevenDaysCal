@@ -326,6 +326,32 @@ test('incomplete model output is rejected without placeholder text', () => {
     assert.equal(result.ok, false);
     assert.doesNotMatch(JSON.stringify(result), /当前状态待补充|后续方向待补充/);
 });
+
+test('advance output accepts a confirmed terminal stage without Next while active lines still require it', () => {
+    const row = (name, stage) => `${name}|${stage}|今日|world|false|false`;
+    const widget = content => `<storylines_widget>\n${content}\n</storylines_widget>`;
+    const result = validateLinesResponse(widget([
+        `<record>Line: ${row('旧私信', '已结案')}\nDesc: 玩家交还原件，对方已经签收</record>`,
+        `Line: ${row('车票窗口', '已淡出')}\nDesc: 车已发出，售票口关闭\nNext: `,
+        `Line: ${row('暂不处理', '暂未结案')}\nDesc: 仍等信号`,
+    ].join('\n')));
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.model.map(({ name, stage, next, desc }) => [name, stage, next, desc]), [
+        ['旧私信', '收束', '', '玩家交还原件，对方已经签收'],
+        ['车票窗口', '淡出', '', '车已发出，售票口关闭'],
+    ]);
+    assert.equal(result.rejected.length, 1);
+    assert.deepEqual(parseLines(result.raw), result.model);
+    const json = validateLinesResponse(widget(JSON.stringify([
+        { Line: row('旧案', '结案'), Desc: '材料已经交齐' },
+        { Line: row('活线', '延展'), Desc: '等待确认', Next: '   ' },
+        { Line: row('无证据', '收束'), Desc: '   ' },
+    ])));
+    assert.deepEqual(json.model.map(({ name, stage, next }) => [name, stage, next]), [['旧案', '收束', '']]);
+    assert.equal(json.rejected.length, 2);
+    assert.equal(isTerminalLineStage('暂未结案'), false);
+    assert.equal(parseLineCard(`Line: ${row('间的卡片', '收束')}\nDesc: 已完成`), null);
+});
 test('space line card reuses tolerant business-field validation', () => {
     const parsed = parseLineCard('| **Line：** 候选线｜矛盾｜准备｜下周｜用户｜否｜false |\n**Next：** 下一变化\n**Desc：** 当前状态\n备注：忽略');
     assert.deepEqual([parsed.name, parsed.stage, parsed.when, parsed.agency, parsed.pin], ['候选线', '起线', '下周', 'player', false]);
@@ -591,7 +617,10 @@ test('advance prompt leaves line count to the story and does not require every o
     assert.match(prompt, /凡本轮新增，须同轮实际省略至少一条/);
     assert.match(prompt, /只标收束\/淡出却仍输出不算减少/);
     assert.match(prompt, /暂未提及本身不作退出理由/);
-    assert.match(prompt, /失去独立价值或并线可淡出\/省略/);
+    assert.match(prompt, /且旧线没有独立后续时，可据实淡出或省略/);
+    assert.match(prompt, /逐条核对近期玩家已经执行的行动与 AI 正文已经落实的结果/);
+    assert.match(prompt, /确已错过的时间窗/);
+    assert.match(prompt, /收束或淡出时，Next 可留空或省略/);
     assert.doesNotMatch(prompt, /最多输出 8 条|旧活线超过 8 条|第 9 条起不校验/);
     const full = serializeLines(Array.from({ length: 8 }, (_, index) => ({ name: `满槽${index + 1}`, stage: '延展', when: '今天', agency: 'world', desc: '状态', next: '下一步' })));
     const fullPrompt = buildLinesPrompt('用户', '角色', 'user', full, 'auto', { intent: 'advance', freshTickets: [{ ticketId: 'TICKET-1', selections: [] }] });
@@ -638,7 +667,7 @@ test('release prompt allows evidence-based offscreen progress across intents and
     }
     assert.match(prompts[0], /首次最多输出 8 条/);
     assert.match(prompts[1], /数量按当前剧情证据决定（可为 0 或多条/);
-    assert.match(prompts[1], /失去独立价值或并线可淡出\/省略/);
+    assert.match(prompts[1], /且旧线没有独立后续时，可据实淡出或省略/);
     assert.match(prompts[1], /旧活线/);
     assert.match(prompts[2], /刷新不要求延续旧自动线/);
     assert.match(prompts[2], /上一版自动线主题·仅名称避重/);
@@ -1864,6 +1893,49 @@ test('automatic lines accept only new normal floors and reject continuation or o
         await harness.feature.onCharacterRendered({ messageId: 0, type });
         await harness.feature.awaitAutoAdvances();
         assert.equal(harness.calls(), 0, type);
+    }
+});
+
+test('manual and automatic advance use player context and commit terminal output in one request', async () => {
+    for (const automatic of [false, true]) {
+        const chat = [{ is_user: true, mes: '我把信交给了警卫。' }, { mes: '警卫签收，委托完成。' }];
+        let mode = 'turns';
+        let saved = { raw: retirementRaw([{ name: '交信委托', stage: '延展' }, { name: '人工锁线', stage: '延展', pin: true }]), ts: 1 };
+        const calls = [];
+        const feature = createLinesFeature({
+            pluginEnabled: () => true, getSettings: () => ({ linesEnabled: true, notifyMode: 'off' }),
+            getMode: () => mode, getInterval: () => 1,
+            chatId: () => 'terminal-evidence', cacheKey: () => 'line-key', chat: () => chat,
+            floorSignature: id => chat[id]?.mes, contextSnapshot: () => ({ chat: structuredClone(chat) }),
+            loadConfig: () => ({ url: 'fixture', key: 'fixture' }), readSaved: () => saved, readRaw: () => saved.raw,
+            writeStoreConfirmed: async (_key, value) => { saved = value; return { ok: true, commitState: 'local-applied' }; },
+            actionsEnv: { precheck: () => ({ proceed: true }) },
+            generationEnv: {
+                chatId: () => 'terminal-evidence', loadConfig: () => ({ url: 'fixture', key: 'fixture' }),
+                readSaved: () => saved, drawTickets: () => [], vectorCapacity: 8, buildPrompt: () => 'fixture',
+                callApi: async (_prompt, _signal, options, _identity, snapshot) => {
+                    calls.push([options.includeLinePlayerContext, snapshot.chat[0].mes]);
+                    return '<storylines_widget>\nLine: 交信委托|已结案|今日|world|false|false\nDesc: 玩家递交信件，警卫已签收\n</storylines_widget>';
+                },
+            },
+        });
+        if (automatic) {
+            assert.equal(feature.onMessageReceived({ messageId: 1, type: 'normal' }), true);
+            await feature.onCharacterRendered({ messageId: 1 });
+            await feature.awaitAutoAdvances();
+        } else {
+            assert.equal((await feature.advance()).status, 'updated');
+        }
+        assert.deepEqual(calls, [[true, '我把信交给了警卫。']]);
+        assert.deepEqual(parseLines(saved.raw).map(line => [line.name, line.stage, line.pin]), [
+            ['交信委托', '收束', false], ['人工锁线', '延展', true],
+        ]);
+        mode = 'manual';
+        chat.push({ mes: '下一个正常回复' });
+        assert.equal(feature.onMessageReceived({ messageId: 2, type: 'normal' }), true);
+        await feature.onCharacterRendered({ messageId: 2 });
+        assert.deepEqual(parseLines(saved.raw).map(line => line.name), ['人工锁线']);
+        assert.equal(calls.length, 1);
     }
 });
 

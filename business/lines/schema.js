@@ -6,8 +6,8 @@ const LINE_STAGE_ALIASES = Object.freeze({
     萌芽: '起线', 筹备: '起线', 萌生: '起线', 初始: '起线', 开始: '起线', 新生: '起线', 准备: '起线', 预备: '起线', started: '起线', starting: '起线',
     发酵: '延展', 执行: '延展', 酝酿: '延展', 发展: '延展', 升温: '延展', 进行: '延展', 推进中: '延展', progressing: '延展', developing: '延展', ongoing: '延展', 'in progress': '延展',
     逼近: '成形', 关键: '成形', 临近: '成形', 迫近: '成形', 高潮: '成形', 影响明确: '成形', approaching: '成形', forming: '成形', imminent: '成形',
-    已完成: '收束', 已结束: '收束', 已解决: '收束', 已了结: '收束', 完成: '收束', 结束: '收束', 成功: '收束', 解决: '收束', 和解: '收束', 落定: '收束', 新平衡: '收束', completed: '收束', finished: '收束', ended: '收束', resolved: '收束', settled: '收束', concluded: '收束',
-    已消散: '淡出', 已失败: '淡出', 消散: '淡出', 消失: '淡出', 失败: '淡出', 不再追踪: '淡出', faded: '淡出', disappeared: '淡出', failed: '淡出',
+    已完成: '收束', 已结束: '收束', 已解决: '收束', 已了结: '收束', 已结案: '收束', 结案: '收束', 已收束: '收束', 已落定: '收束', 完成: '收束', 结束: '收束', 成功: '收束', 解决: '收束', 和解: '收束', 落定: '收束', 新平衡: '收束', closed: '收束', completed: '收束', finished: '收束', ended: '收束', resolved: '收束', settled: '收束', concluded: '收束',
+    已淡出: '淡出', 已消散: '淡出', 已失败: '淡出', 消散: '淡出', 消失: '淡出', 失败: '淡出', 不再追踪: '淡出', faded: '淡出', disappeared: '淡出', failed: '淡出',
 });
 function bool(value) { return /^(?:true|1|yes|y|是|对|开启|停滞|暂停|锁定)$/i.test(String(value ?? '').trim()); }
 const cleanLabel = value => {
@@ -65,12 +65,12 @@ export function parseLineRow(value) {
 export function normalizeLine(record = {}) { return { name: String(record.name ?? '').trim(), stage: normalizeLineStage(record.stage), when: String(record.when ?? '').trim(), agency: String(record.agency ?? '').trim().toLowerCase() === 'player' ? 'player' : 'world', stall: record.stall === true || bool(record.stall), pin: record.pin === true || bool(record.pin), adult: record.adult === true, desc: String(record.desc ?? '').trim(), next: String(record.next ?? '').trim(), cue: serializeVectorCue(record.cue) }; }
 const lineAnchorKind = value => {
     const text = cleanLabel(value);
-    if (/^Line\s*[:：]/i.test(text)) return 'line';
+    if (/^Line\s*[:：]/i.test(text)) return isTerminalLineStage(parseLineRow(text).stage) ? 'terminal-line' : 'line';
     if (/^Desc\s*[:：]/i.test(text)) return 'desc';
     if (/^Next\s*[:：]/i.test(text)) return 'next';
     return /^(?:Ticket|Cue|Adult|Pin|说明|备注|Reason|Analysis)\s*[:：]/i.test(text) ? 'field' : null;
 };
-const completeLineStructure = kinds => ['line', 'desc', 'next'].every(kind => kinds.includes(kind));
+const completeLineStructure = kinds => kinds.includes('desc') && (kinds.includes('terminal-line') || (kinds.includes('line') && kinds.includes('next')));
 const LINE_FIELD_WRAPPERS = Object.freeze({
     colonFields: ['Line', 'Ticket', 'Desc', 'Next', 'Cue', 'Adult', 'Pin', '说明', '备注', 'Reason', 'Analysis'],
     bareFields: ['Line', 'Ticket', 'Desc', 'Next', 'Cue', 'Adult', 'Pin'],
@@ -215,12 +215,14 @@ export function validateLinesResponse(raw, { maxCandidates } = {}) {
     const model = []; const rejected = [];
     for (const [index, block] of blocks.entries()) {
         const parsed = parseLineRow(block.line);
+        const stage = normalizeLineStage(parsed.stage);
         const ticketId = block.ticketSeen ? normalizeTicketId(block.ticketId) : null;
         const reason = block.ticketSeen && (block.ticketDuplicate || !ticketId) ? 'invalid-ticket'
-                : parsed.fieldCount < 6 || !parsed.name || !parsed.when || !block.desc || !block.next ? 'missing-business-field'
+                : parsed.fieldCount < 6 || !parsed.name || !parsed.when || !block.desc.trim()
+                    || (!TERMINAL_LINE_STAGES.has(stage) && !block.next.trim()) ? 'missing-business-field'
                     : null;
         if (reason) { rejected.push({ index, reason }); continue; }
-        model.push({ ...normalizeLine({ name: parsed.name, stage: normalizeLineStage(parsed.stage), when: parsed.when, agency: normalizeAgency(parsed.agency), stall: bool(parsed.stall), pin: false, desc: block.desc, next: block.next }), ...(ticketId ? { ticketId } : {}) });
+        model.push({ ...normalizeLine({ name: parsed.name, stage, when: parsed.when, agency: normalizeAgency(parsed.agency), stall: bool(parsed.stall), pin: false, desc: block.desc, next: block.next }), ...(ticketId ? { ticketId } : {}) });
     }
     return model.length ? { ok: true, model, raw: serializeLines(model), rejected } : { ok: false, reason: rejected[0]?.reason || 'no-lines', rejected };
 }

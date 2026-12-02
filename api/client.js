@@ -257,6 +257,8 @@ async function postChatCompletionCore({ cfg, messages, temperature, signal: inpu
         delete body.reverse_proxy;
         delete body.proxy_password;
     }
+    // TT uses the generation type to keep internal requests out of the main chat's reply handling.
+    if (globalThis.__TAURITAVERN__?.abiVersion >= 1) body.type = 'quiet';
     recordDiagnosticAttempt({
         requestId: diagnosticTraceBase?.requestId,
         module: diagnosticTraceBase?.module || 'api',

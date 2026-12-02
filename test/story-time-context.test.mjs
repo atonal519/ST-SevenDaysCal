@@ -12,6 +12,7 @@ import { createTaskOwnerManager } from '../runtime/task-owner.js';
 import { drawTickets } from '../business/lines/vectors/draw.js';
 import { buildLinesPrompt } from '../business/lines/prompt.js';
 import { buildGenerationMemoryQuery } from '../runtime/generation-context.js';
+import { createSpaceContext } from '../business/space/context.js';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = fs.readFileSync(path.join(repo, 'index.js'), 'utf8');
@@ -99,12 +100,12 @@ test('a clock with weekday and time but no date stays unconfirmed without exposi
     assert.doesNotMatch(head.todayHtml + head.timeHtml, /date=|weekday=|time=|\|/);
 });
 
-function productionAlmanacText(date) {
+function productionAlmanacText(date, options) {
     const sourceText = fs.readFileSync(path.join(repo, 'business/axis/inject.js'), 'utf8');
     const begin = sourceText.indexOf('export function getAlmanacInjectText');
     assert.ok(begin >= 0, 'production almanac builder exists');
     const fn = sourceText.slice(begin).replace('export function ', 'function ');
-    return vm.runInNewContext(`${fn}\ngetAlmanacInjectText(${JSON.stringify(date)})`, {
+    return vm.runInNewContext(`${fn}\ngetAlmanacInjectText(${JSON.stringify(date)}, ${JSON.stringify(options)})`, {
         loadAlmanac: () => [{ month: 10, day: 17, days: 1, name: '中性节日', type: 'festival', note: '' }],
         loadCalDesc: () => null,
         almDayOfYear: (month, day) => (month - 1) * 30 + day,
@@ -163,6 +164,27 @@ test('planning messages expose the parsed latest story end and reuse its date fo
     assert.deepEqual(JSON.parse(JSON.stringify(calls.almanacDates[0])), { month: 10, day: 16, year: 2026 });
     assert.match(messages[0].content, /【当前剧情日期】10月16日/);
     assert.match(messages[0].content, /还有 1 天：10月17日/);
+});
+
+test('Space almanac lists fixed dates without an anchor and shares its confirmed date with the countdown', async () => {
+    let anchor = null;
+    let reads = 0;
+    const space = createSpaceContext({
+        readStoryDateAnchor: () => { reads++; return anchor; },
+        readStoryDate: (_ctx, date) => date ? `${date.month}月${date.day}日` : '',
+        readAlmanacText: (_target, date) => productionAlmanacText(date, { useFallbackAnchor: false }),
+    });
+    const question = '节日是哪天？';
+    const withoutDate = (await space.buildMessages({ userMsg: question }))[0].content;
+    assert.match(withoutDate, /10月17日[^\n]*中性节日/);
+    assert.doesNotMatch(withoutDate, /【当前剧情日期】|【近期将至】|还有 \d+ 天|就是今天/);
+
+    anchor = { month: 10, day: 16 };
+    const withDate = (await space.buildMessages({ userMsg: question }))[0].content;
+    assert.match(withDate, /【当前故事日期参考】\n10月16日/);
+    assert.match(withDate, /【当前剧情日期】10月16日/);
+    assert.match(withDate, /还有 1 天：10月17日/);
+    assert.equal(reads, 2);
 });
 
 test('end-only clock is labeled as end-only and missing clock adds no guessed current time', async () => {
