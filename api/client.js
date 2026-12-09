@@ -235,6 +235,9 @@ async function postChatCompletionCore({ cfg, messages, temperature, signal: inpu
     };
     if (Number.isFinite(temperature)) body.temperature = temperature;
     const additional = parseAdditionalParams(cfg.spAdditionalParams);
+    // headers 块不进请求体：并入 custom_include_headers，由酒馆的自定义通道作为 HTTP 请求头带给上游。
+    const extraHeaders = additional.headers ?? {};
+    delete additional.headers;
     // 剔除参数：把用户指定的字段从 body 删掉，规避不接受这些参数的兼容端点报 400
     // （如哈基米/Gemini 代理不认 frequency_penalty）。固定路由字段受保护，不会被删。
     for (const p of cfg.excludeParams || []) {
@@ -247,12 +250,13 @@ async function postChatCompletionCore({ cfg, messages, temperature, signal: inpu
         delete body.frequency_penalty;
         if (additional.reasoning_effort !== 'none') delete body.temperature;
     }
-    if (Object.keys(additional).length) {
+    if (Object.keys(additional).length || Object.keys(extraHeaders).length) {
         // OpenAI 宿主通道过滤未知字段；自定义通道才把原生 JSON 参数送至上游。
-        // 排除参数最后生效；凭证取本配置，空参数仍沿原通道，不继承 QQJ 的参数。
+        // 排除参数最后生效；凭证取本配置（Key 的 Authorization 覆盖 headers 里的同名项），
+        // 参数与请求头都为空才沿原通道，不继承 QQJ 的参数。
         body.chat_completion_source = 'custom';
         body.custom_url = normalizeApiUrl(cfg.url);
-        body.custom_include_headers = JSON.stringify({ Authorization: `Bearer ${cfg.key}` });
+        body.custom_include_headers = JSON.stringify({ ...extraHeaders, Authorization: `Bearer ${cfg.key}` });
         body.custom_include_body = JSON.stringify(additional);
         delete body.reverse_proxy;
         delete body.proxy_password;
