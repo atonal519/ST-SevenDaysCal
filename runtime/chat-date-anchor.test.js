@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import { createChatAnchorRepository, normalizeChatAnchor } from './chat-date-anchor.js';
 
 function repository() {
@@ -18,6 +19,39 @@ test('chat anchor set and get preserve numeric and string zero years', () => {
         assert.equal(h.repo.get().year, Number(year));
         assert.equal(h.repo.get().eraLabel, '天历');
     }
+});
+
+const custom = { kind: 'custom', era: '王国历', months: [{ name: '始月', days: 50 }, { name: '霜月', days: 50 }] };
+const anchor = { month: 2, day: 50, year: 12345, eraLabel: '王国历' };
+
+test('chat anchors retain five-digit years only under the active custom calendar', () => {
+    let saved;
+    let calendar = custom;
+    const repo = createChatAnchorRepository({
+        chatId: 'custom', calendar: () => calendar, read: () => saved,
+        write: value => { saved = structuredClone(value); return true; },
+    });
+    repo.set(2, 50, 'detected', { year: '12345', eraLabel: custom.era });
+    assert.deepEqual(repo.get(), { ...anchor, source: 'detected' });
+    calendar = { kind: 'gregorian' };
+    assert.equal(repo.get().year, undefined);
+    calendar = custom;
+    assert.equal(repo.get().year, 12345);
+});
+
+test('a floor and its swipe keep the custom year on snapshot write and read', async () => {
+    const hooks = registerHooks({ resolve(id, context, next) {
+        if (id === '../../../extensions.js') return { url: 'data:text/javascript,export const chat=[{swipe_id:0,swipe_info:[]}],getContext=()=>({chat})', shortCircuit: true };
+        return next(id, context);
+    } });
+    try {
+        const { writeSnapshot, readSnapshot, SNAP_KEY } = await import('../snapshot.js');
+        const { chat } = await import('../../../extensions.js');
+        assert.equal(writeSnapshot(0, { calendar: custom, anchor }), true);
+        assert.deepEqual(chat[0].swipe_info[0].extra[SNAP_KEY].anchor, anchor);
+        assert.deepEqual(readSnapshot(0).anchor, anchor);
+        assert.equal(writeSnapshot(0, { calendar: custom, anchor }), false);
+    } finally { hooks.deregister(); }
 });
 
 test('unknown and invalid anchor years stay omitted in both normalization and writes', () => {

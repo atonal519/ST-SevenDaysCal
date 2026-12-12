@@ -2,6 +2,7 @@ import { icon } from '../../utils/icons.js';
 import { classifyGenerationError, createGenerationDiagnosticScope, diagnosticMessage, makeDiagnosticError, safeDiagnosticLog } from '../../api/diagnostics.js';
 import { UI_REFRESH_FAILURE_TEXT } from '../ui/panel-failure.js';
 import { pointPinsFromParsed } from './prompt.js';
+import { isGregorian } from '../calendar/date.js';
 // 点任务控制器的宿主边界：owner/lifecycle 由宿主提供，模块只负责统一清理与中止。
 export function splitAbortController(controller) {
     if (!controller || typeof controller.abort !== 'function' || !controller.signal || typeof controller.signal.addEventListener !== 'function') throw new TypeError('需要原生 AbortController');
@@ -22,12 +23,13 @@ function pointFailureText(error) {
         : diagnosticMessage(error);
 }
 
-export function pointScheduleNeedsDateSync(raw, targetDate) {
+export function pointScheduleNeedsDateSync(raw, targetDate, calendar = null) {
     if (!String(raw || '').trim()) return false;
-    const match = String(raw).match(/StartDate:\s*(?:\d{4}|null)-(\d{1,2})-(\d{1,2})/i);
+    const match = String(raw).match(/StartDate:\s*(\d{4,5}|null)-(\d{1,2})-(\d{1,2})/i);
+    if (!match || (match[1].length === 5 && isGregorian(calendar))) return false;
     const month = Number(targetDate?.month), day = Number(targetDate?.day);
-    return !!(match && Number.isInteger(month) && Number.isInteger(day)
-        && (Number(match[1]) !== month || Number(match[2]) !== day));
+    return Number.isInteger(month) && Number.isInteger(day)
+        && (Number(match[2]) !== month || Number(match[3]) !== day);
 }
 
 export function createPointController(env) {

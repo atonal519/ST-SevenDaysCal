@@ -1,4 +1,5 @@
 import { _cnToNumber, _CN_MONTH_ALIAS, normalizeCnDateDigits } from '../../utils/cn-date.js';
+import { normalizeStoryYear } from '../calendar/validator.js';
 const CLOCK_NAMESPACES = Object.freeze(['SDC', 'QQJ', 'myknots']);
 let deps = { loadCalendar: () => null, validMonthDay: () => null, validRealDate: null, defaultCalendar: null, monthDayFromKey: () => null, extractDay: () => null, cnToNumber: () => 0, monthAlias: {}, explicitWeekdayDate: () => null, context: () => null };
 export function bindStoryClock(next = {}) { deps = { ...deps, ...next }; }
@@ -42,8 +43,8 @@ function storyYear(value, calendar, structured) {
         if (/^(?:截至|来到|來到|后来|後來|我们|我們|此时|此時|时至|時至)$/.test(eraLabel)) return null;
         if (!/^[\u3400-\u9fff]{2}$/.test(eraLabel)) return null;
     }
-    const year = storyNumber(number);
-    if (!Number.isInteger(year) || year < 0 || year > 9999) return null;
+    const year = normalizeStoryYear(storyNumber(number), calendar);
+    if (year == null) return null;
     return { year, eraLabel, absoluteYear: !eraLabel || eraLabel === String(calendar?.title || '').trim() };
 }
 function parseStoryDate(text, calendarOverride = null, { structured = false } = {}) {
@@ -57,7 +58,7 @@ function parseStoryDate(text, calendarOverride = null, { structured = false } = 
     const end = structured ? '\\s*$' : '(?=$|[Tt\\s|｜,，]|周|週|星期|礼拜|禮拜)';
     const chinese = new RegExp(`^(?:([^\\n|｜,，;；]+?)\\s*年\\s*)?(${monthPattern})\\s*(?:第\\s*)?(初?${STORY_NUMERAL})\\s*日?${end}`);
     const digits = '[0-9０-９]';
-    const yearWidth = structured ? '+' : '{4}'; // 明确字段按数值校验；旧自由文本保四位 ISO 入口边界。
+    const yearWidth = structured ? '+' : calendar?.kind === 'custom' ? '{4,5}' : '{4}'; // 公历自由文本仍只识别四位年。
     const numeric = new RegExp(`^(?:(${digits}${yearWidth})\\s*[-/.]\\s*)?(${digits}{1,2})\\s*[-/.]\\s*(${digits}{1,2})(?:[Tt]\\d{1,2}:\\d{2}(?::\\d{2})?(?:[Zz]|[+-]\\d{2}:?\\d{2})?)?${end}`);
     const validate = (month, day, yearPart = null) => {
         const md = deps.validMonthDay({ month, day }, calendar); if (!md) return null;
