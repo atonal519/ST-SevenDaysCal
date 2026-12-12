@@ -50,7 +50,7 @@ import { escapeHtml, escapeAttr, autoGrowTextarea, cleanText } from './utils/dom
 import { _cnToNumber, _CN_MONTH_ALIAS, extractDayFromTime } from './utils/cn-date.js';
 import { weatherGlyph, maskKey } from './utils/format.js';
 import { getSettings, getWrapperSettings, updateWrapperSettings, parseExcludeParams, parseAdditionalParams, loadCfg, loadUtilityCfg, loadApiPresets, fabEnabled, getLinesInterval, saveLinesInterval, getLinesMode, saveLinesMode } from './runtime/settings.js';
-import { setProcessingPrompt } from './runtime/settings.js';
+import { PLUGIN_ID, setProcessingPrompt } from './runtime/settings.js';
 const apiEditorActions = createApiEditorActions({ getSettings, saveSettings: saveSettingsDebounced, validateAdditional: parseAdditionalParams });
 import { BASE_PROCESSING_PROMPT } from './utils/shared-processing-prompt.js';
 import { QUICK_REPLY_SHORTCUTS, createQuickReplyShortcutSync, registerQuickReplyShortcutCommand } from './runtime/quick-reply-shortcuts.js';
@@ -104,6 +104,7 @@ import {
     mergeAlmanac,
     loadCalDesc,
     getCalDescKey,
+    normalizeCalDesc,
     saveCalDesc,
     DEFAULT_CAL,
     calYearLen,
@@ -154,7 +155,7 @@ import { createAxisWidgetActions } from './business/axis/widget.js';
 import { createAxisTransactionController } from './business/axis/transaction.js';
 import { createAxisPromptBuilder } from './business/axis/prompts.js';
 import { createAxisDateContext } from './business/axis/date-context.js';
-import { createPhoneCalendarApi, createPhoneCalendarSource } from './business/axis/phone.js';
+import { createAxisCalendarSource, createPhoneCalendarApi, createPhoneCalendarSource } from './business/axis/phone.js';
 import { buildGenerationMemoryQuery, resolveAlmanacContextText, sanitizeGenerationContextText } from './runtime/generation-context.js';
 import { bindStoryClock, parseStoryClock as parseStoryClockPure, parseJudgedDate as parseJudgedDatePure, latestStoryClock as latestStoryClockPure, storyClockDate as storyClockDatePure, storyWeekdayRef as storyWeekdayRefPure, completeStoryClock as completeStoryClockPure, storyClockNarrativeBody, buildStoryClockPrompt, createStoryClockController, extensionStoryClockState } from './business/axis/story-clock.js';
 import { createWeekdayConsumerContext } from './business/axis/weekday-coordinator.js';
@@ -1190,6 +1191,10 @@ globalThis.addEventListener?.(STORY_CLOCK_COORDINATION_EVENT, event => { if (eve
 const latestStoryClock = () => latestStoryClockPure(getContext(), ALM_CHAT_SCAN_LIMIT);
 const storyClockDate = () => storyClockDatePure(getContext(), parseJudgedDatePure, ALM_CHAT_SCAN_LIMIT);
 globalThis.STSevenDaysCal = createPhoneCalendarApi({
+    readAxis: createAxisCalendarSource({
+        context: getContext, settings: () => extension_settings[PLUGIN_ID],
+        normalizeCalendar: normalizeCalDesc, defaultCalendar: DEFAULT_CAL,
+    }),
     read: createPhoneCalendarSource({
         enabled: pluginEnabled, context: getContext, calendar: loadCalDesc,
         items: () => readStore(getAlmanacKey())?.items,

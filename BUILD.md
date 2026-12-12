@@ -30,6 +30,10 @@
 
 ## 千千结取材
 
+千千结可同步调用 `globalThis.STSevenDaysCal?.getAxisCalendar?.({ expectedChatId })`，传入当前 ST 或 TT 的宿主聊天 ID。`apiVersion` 仍为 1，调用方应检查方法是否存在。未传或不匹配、没有当前聊天、插件禁用、角色被排除、旧存储尚未迁回或读取失败时返回 `null`。
+
+成功时返回 `{ chatId, calendar, anchor, source }`。由 `calendar.months` 按顺序读取「轴 → 历法管理 → 当前历法」的月名和天数，全年表沿用历法定义，不按年份换算二月。`source` 为 `saved` 或 `default`。`anchor` 是当前聊天保存的有效日期 `{ year?, month, day, eraLabel? }`，没有时为 `null`。历法未填纪年时可使用 `anchor?.eraLabel`。返回值为独立副本，读取不扫描聊天，也不包含节庆、日程或人物数据。
+
 `business/memory/qianqianjie.js` 通过公开只读接口取材，查询结合本次问题、近期正文及将至日期。支持扩充参数的千千结接口按最多 20 条完整摘要、8000 字符摘要预算读取，资料总包默认限 12000 字符。近期正文为空时，在同一配额内保留最近 3 条摘要。旧版接口沿用其现有配额。
 
 人物档案、状态和本人经历按人物身份分区。历史状态结合后续进展读取，私下约定与想法按实际知情范围使用。历史截止楼读取使用对应楼层摘要。

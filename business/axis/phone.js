@@ -1,6 +1,40 @@
 import { daysInMonth, isGregorian, weekdayFor } from '../calendar/date.js';
 import { daysBetweenCalendarDates } from './full-ordinal.js';
 import { ledgerEntryWithinCutoff } from '../ledger/date.js';
+import { effectivePluginEnabled } from '../../runtime/character-exclusion.js';
+import { DATE_ANCHOR_STORE_KEY, normalizeChatAnchor } from '../../runtime/chat-date-anchor.js';
+import { hasLegacyChatStorage } from '../../runtime/chat-storage.js';
+
+function axisAnchor(record, chatId, calendar) {
+    if (record?.state === 'auto' || (record?.state !== 'set' && !record?.anchor)) return null;
+    if (record.anchor?.chatId != null && String(record.anchor.chatId) !== String(chatId)) return null;
+    const local = normalizeChatAnchor(record, chatId, calendar);
+    if (!local) return null;
+    const { year, month, day, eraLabel } = local;
+    const days = calendar.months[month - 1]?.days;
+    if (!days || day < 1 || day > days) return null;
+    return { month, day, ...(year != null ? { year } : {}), ...(eraLabel ? { eraLabel } : {}) };
+}
+
+// 只读同一次宿主快照里的历法和聊天锚点，不初始化设置或存储，也不走手机月历的楼层扫描。
+export function createAxisCalendarSource({ context, settings, normalizeCalendar, defaultCalendar }) {
+    const hostId = ctx => ctx?.chatId ?? ctx?.getCurrentChatId?.();
+    return ({ expectedChatId } = {}) => {
+        const ctx = context(), chatId = hostId(ctx);
+        if (!chatId || !String(chatId).trim() || chatId !== expectedChatId || !effectivePluginEnabled(ctx, settings())) return null;
+        const metadata = ctx.chatMetadata;
+        if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata) || hasLegacyChatStorage(ctx)) return null;
+        const store = metadata['sp-store'], data = store?.data;
+        if (store != null && (!data || typeof data !== 'object' || Array.isArray(data))) return null;
+
+        // normalizeCalDesc 与 loadCalDesc 共享，已为自定义月表创建副本。默认表是共享常量。
+        const saved = normalizeCalendar(data?.['caldesc-user']);
+        const calendar = saved || structuredClone(defaultCalendar);
+        const anchor = axisAnchor(data?.[DATE_ANCHOR_STORE_KEY], chatId, calendar);
+        if (hostId(context()) !== chatId) return null;
+        return { chatId, calendar, anchor, source: saved ? 'saved' : 'default' };
+    };
+}
 
 // 仅读取历条目、历法和本楼日期；同月日才补齐本楼已知纪年，不借现实年份。
 export function createPhoneCalendarSource(env) {
@@ -31,7 +65,7 @@ export function createPhoneCalendarSource(env) {
 }
 
 // 月历只投影年度日期；短信另取截止范围内的刻度副本，不调用生成与保存入口。
-export function createPhoneCalendarApi({ read, formatDate, selectSchedules, dueInfo, daysSince } = {}) {
+export function createPhoneCalendarApi({ read, readAxis, formatDate, selectSchedules, dueInfo, daysSince } = {}) {
     const monthDays = (cal, month, year) => year == null ? Number(cal.months[month - 1]?.days || 0) : daysInMonth(cal, month, year);
     const ordinal = (date, cal) => cal.months.slice(0, date.month - 1).reduce((sum, _, i) => sum + monthDays(cal, i + 1, date.year), date.day);
     const yearLength = (cal, year) => cal.months.reduce((sum, _, i) => sum + monthDays(cal, i + 1, year), 0);
@@ -90,6 +124,10 @@ export function createPhoneCalendarApi({ read, formatDate, selectSchedules, dueI
     }
     return Object.freeze({
         apiVersion: 1,
+        getAxisCalendar(options) {
+            try { return readAxis?.(options) ?? null; }
+            catch { return null; }
+        },
         getPhoneCalendar({ monthOffset = 0 } = {}) {
             const state = source(); if (!state) return null;
             const { calendar: cal, today, items } = state;
