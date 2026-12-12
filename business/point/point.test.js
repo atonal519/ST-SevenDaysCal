@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createPointController, pointScheduleNeedsDateSync, splitAbortController } from './controller.js';
 import { editPointDescription, editPointFields } from './mutations.js';
 import { allocatePointAdultPools, parsePointAdultProof, pointTicketPlan, verifyPointAdultContent, verifyPointAdultProof } from './adult.js';
-import { bindPointAdultTickets, firstPointEventBlock, mergePinnedPoints, numberedPointList, parseCalendar, parsePointEventRecord, replacePointEventBlock, stripPointAdultMetadata, validateGeneratedCalendar } from './parse.js';
+import { bindPointAdultTickets, firstPointEventBlock, mergePinnedPoints, numberedPointList, parseCalendar, parsePointEventRecord, replacePointEventBlock, serializeCalendar, stripPointAdultMetadata, validateGeneratedCalendar } from './parse.js';
 import { createPointWidgetActions } from './widget.js';
 import { buildPrompt } from './prompt.js';
 import { createTaskOwnerManager } from '../../runtime/task-owner.js';
@@ -1025,6 +1025,18 @@ test('manual and date-sync controllers pass real locked Day/Future fields to pla
         assert.match(buildPrompt('用户', '角色', 'user', pinned), /Day 3：hidden\|我锁定的 Day 3\|第三段原描述\|傍晚\|旧地点三\|同伴三同期动作/);
         assert.equal(parseCalendar(raw).allDays[2].events[0].section, undefined, '投影不得改写 parsed 事件');
     }
+});
+
+test('a custom schedule round-trips a five-digit year and follows a month change after day 50', () => {
+    const cal = { kind: 'custom', months: [{ name: '始月', days: 50 }, { name: '霜月', days: 50 }] };
+    const date = { year: 12345, month: 1, day: 50 };
+    const raw = serializeCalendar([], null, date, cal);
+    assert.deepEqual(parseCalendar(raw, cal).startDate, date);
+    assert.equal(pointScheduleNeedsDateSync(raw, date, cal), false);
+    assert.equal(pointScheduleNeedsDateSync(raw, { month: 2, day: 1 }, cal), true);
+    assert.equal(parseCalendar('StartDate: 12345-01-51', cal).startDate, null);
+    assert.equal(parseCalendar('StartDate: 12345-01-15').startDate, null);
+    assert.equal(pointScheduleNeedsDateSync('StartDate: 12345-01-15', date), false);
 });
 
 test('point date gate makes same month/day and never-generated user schedules zero-API no-ops', async () => {

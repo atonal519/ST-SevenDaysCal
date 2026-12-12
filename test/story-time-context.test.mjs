@@ -13,6 +13,7 @@ import { drawTickets } from '../business/lines/vectors/draw.js';
 import { buildLinesPrompt } from '../business/lines/prompt.js';
 import { buildGenerationMemoryQuery } from '../runtime/generation-context.js';
 import { createSpaceContext } from '../business/space/context.js';
+import { normalizeStoryYear } from '../business/calendar/validator.js';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = fs.readFileSync(path.join(repo, 'index.js'), 'utf8');
@@ -44,6 +45,7 @@ function productionStoryClock() {
     return vm.runInNewContext(`${parserRegion}\n({ bindStoryClock, latestStoryClock })`, {
         _cnToNumber: () => 0,
         _CN_MONTH_ALIAS: {},
+        normalizeStoryYear,
         normalizeCnDateDigits: value => String(value),
         calendar: defaultCalendar,
         validMonthDay: ({ month, day }) => Number.isInteger(month) && month >= 1 && month <= 12 && Number.isInteger(day) && day >= 1 && day <= 31 ? { month, day } : null,

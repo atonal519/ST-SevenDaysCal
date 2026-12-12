@@ -40,6 +40,23 @@ test('formal month names win over numeric aliases and calendar year semantics re
     for (const date of ['太初历10000年4月8日', '太初历十千年4月8日', '太初历三千四百一十二年13月8日', '太初历三千四百一十二年4月31日']) assert.equal(parseStoryClock(marker(date)).startMeta.date, null, date);
 });
 
+test('five-digit custom years keep both clock boundaries and validate the configured month length', () => {
+    const calendar = { kind: 'custom', era: '王国历', months: [{ name: '始月', days: 50 }, { name: '霜月', days: 50 }] };
+    const stamp = '王国历12345年霜月15日';
+    const clock = parseStoryClock(marker(stamp, 'start', '22:40') + '正文' + marker(stamp, 'end', '23:15'), calendar);
+    const expected = { year: 12345, eraLabel: '王国历', month: 2, day: 15 };
+    assert.deepEqual(clock.startMeta.date, expected);
+    assert.deepEqual(clock.endMeta.date, expected);
+    assert.equal(completeStoryClock(clock), true);
+    assert.deepEqual(parseJudgedDate(stamp, calendar), expected);
+    assert.deepEqual(parseJudgedDate('12345-02-50', calendar), { year: 12345, month: 2, day: 50 });
+    assert.equal(parseStoryClock(marker('王国历100000年霜月15日'), calendar).startMeta.date, null);
+    assert.equal(parseStoryClock(marker('王国历12345年霜月50日'), calendar).startMeta.day, 50);
+    assert.equal(parseStoryClock(marker('王国历12345年霜月51日'), calendar).startMeta.date, null);
+    assert.equal(parseStoryClock(marker('王国历12345年雾月15日'), calendar).startMeta.date, null);
+    assert.equal(parseStoryClock(marker('王国历12345年2月15日'), gregorian).startMeta.date, null);
+});
+
 test('year zero uses the shared numeral grammar and preserves calendar and legacy era boundaries', () => {
     for (const year of ['0', '零', '〇', '０', '0000']) {
         const date = `天历${year}年2月29日`;

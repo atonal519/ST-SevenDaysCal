@@ -459,6 +459,7 @@ bindStoreViewFallback(() => currentView, () => charViewName);
 
 const chatAnchorRepository = createChatAnchorRepository({
     chatId: () => getContext()?.chatId,
+    calendar: loadCalDesc,
     read: () => readStore(keyDesc('date-anchor', 'user', '')),
     write: value => writeStore(keyDesc('date-anchor', 'user', ''), value),
     writeConfirmed: (value, options) => writeStoreConfirmed(keyDesc('date-anchor', 'user', ''), value, options),
@@ -3198,7 +3199,7 @@ function schedulePointNeedsSync(target = { view: 'user', charName: '' }, targetD
     const cacheKey = getCacheKey(view, charName);
     if (!cacheKey) return false;
     const raw = readStore(cacheKey)?.raw || '';
-    return pointScheduleNeedsDateSync(raw, targetDate || almTodayAnchor());
+    return pointScheduleNeedsDateSync(raw, targetDate || almTodayAnchor(), loadCalDesc());
 }
 
 // syncPointToToday() —— 自动跟随、时旅及 pending follow-up 共用的控制器 facade；将当前视角点重排到共享「今天」。

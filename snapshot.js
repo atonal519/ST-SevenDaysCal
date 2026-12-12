@@ -5,6 +5,7 @@
 
 import { getContext } from '../../../extensions.js';
 import { isValidCalendarDescriptor, resolveSnapshotCalendar } from './runtime/chat-date-anchor.js';
+import { normalizeStoryYear } from './business/calendar/validator.js';
 import { hasLegacyChatStorage, prepareNormalChatStoreForSave, registerChatStorageContext } from './runtime/chat-storage.js';
 
 registerChatStorageContext(getContext);
@@ -58,6 +59,13 @@ function isCurrentWritableFloor(mesId) {
     return false;
 }
 
+function snapshotAnchor(anchor, calendar) {
+    if (!anchor || !Number.isFinite(+anchor.month) || !Number.isFinite(+anchor.day)) return null;
+    const year = normalizeStoryYear(anchor.year, calendar);
+    const eraLabel = typeof anchor.eraLabel === 'string' ? anchor.eraLabel.trim() : '';
+    return { month: +anchor.month, day: +anchor.day, ...(year != null ? { year } : {}), ...(eraLabel ? { eraLabel } : {}) };
+}
+
 // ── 写 ────────────────────────────────────────────────────────────────────
 // snap 形状（全部可空，缺哪块渲染端就不渲哪段）：
 //   { v, ts, point, line, almanac, anchor, pool, recall, cold }
@@ -89,11 +97,7 @@ export function writeSnapshot(mesId, snap) {
         point:   snap?.point   || '',
         line:    snap?.line    || '',
         almanac: Array.isArray(snap?.almanac) ? snap.almanac : [],
-        anchor:  (snap?.anchor && Number.isFinite(+snap.anchor.month) && Number.isFinite(+snap.anchor.day))
-            ? { month: +snap.anchor.month, day: +snap.anchor.day,
-                ...(Number.isInteger(+snap.anchor.year) && +snap.anchor.year >= 1 && +snap.anchor.year <= 9999 ? { year: +snap.anchor.year } : {}),
-                ...(typeof snap.anchor.eraLabel === 'string' && snap.anchor.eraLabel.trim() ? { eraLabel: snap.anchor.eraLabel.trim() } : {}) }
-            : null,
+        anchor:  snapshotAnchor(snap?.anchor, calendar),
         pool:    Array.isArray(snap?.pool)   ? snap.pool   : [],
         recall:  Array.isArray(snap?.recall) ? snap.recall : [],
         calendar: JSON.parse(JSON.stringify(calendar)),
@@ -161,20 +165,17 @@ export function readSnapshot(mesId) {
     const snap = hasLegacyChatStorage() ? null : msg?.extra?.[SNAP_KEY];
     if (!snap || typeof snap !== 'object') return null;
     // 容错归一：老/脏快照缺字段时补齐缺省，读取端拿到的形状恒定。
+    const calendar = snap.v >= 2 && isValidCalendarDescriptor(snap.calendar) ? JSON.parse(JSON.stringify(snap.calendar)) : null;
     const out = {
         v: Number.isFinite(+snap.v) ? +snap.v : 0,
         ts: +snap.ts || 0,
         point:   typeof snap.point === 'string' ? snap.point : '',
         line:    typeof snap.line  === 'string' ? snap.line  : '',
         almanac: Array.isArray(snap.almanac) ? snap.almanac : [],
-        anchor:  (snap.anchor && Number.isFinite(+snap.anchor.month) && Number.isFinite(+snap.anchor.day))
-            ? { month: +snap.anchor.month, day: +snap.anchor.day,
-                ...(Number.isInteger(+snap.anchor.year) && +snap.anchor.year >= 1 && +snap.anchor.year <= 9999 ? { year: +snap.anchor.year } : {}),
-                ...(typeof snap.anchor.eraLabel === 'string' && snap.anchor.eraLabel.trim() ? { eraLabel: snap.anchor.eraLabel.trim() } : {}) }
-            : null,
+        anchor:  snapshotAnchor(snap.anchor, calendar),
         pool:    Array.isArray(snap.pool)   ? snap.pool   : [],
         recall:  Array.isArray(snap.recall) ? snap.recall : [],
-        calendar: snap.v >= 2 && isValidCalendarDescriptor(snap.calendar) ? JSON.parse(JSON.stringify(snap.calendar)) : null,
+        calendar,
     };
     if (Array.isArray(snap.cold)) out.cold = snap.cold.filter(text => typeof text === 'string').slice(0, 2);
     if (snap.weekdayRef && Number.isInteger(+snap.weekdayRef.refDoy) && Number.isInteger(+snap.weekdayRef.refWd)) out.weekdayRef = { refDoy: +snap.weekdayRef.refDoy, refWd: +snap.weekdayRef.refWd };

@@ -1,36 +1,33 @@
 export const DATE_ANCHOR_SCHEMA = 1;
 export const DATE_ANCHOR_STORE_KEY = 'date-anchor-user';
-import { validateCalendarDescriptor as formalCalendarValidator } from '../business/calendar/validator.js';
+import { normalizeStoryYear, validateCalendarDescriptor as formalCalendarValidator } from '../business/calendar/validator.js';
 const clone = value => value == null ? value : JSON.parse(JSON.stringify(value));
-
-function normalizeAnchorYear(value) {
-    if (typeof value !== 'number' && typeof value !== 'string') return null;
-    if (typeof value === 'string' && !value.trim()) return null;
-    const year = Number(value);
-    return Number.isInteger(year) && year >= 0 && year <= 9999 ? year : null;
-}
 
 export function makeChatAnchor(chatId, month, day, source = 'explicit') {
     if (!String(chatId || '').trim() || !Number.isInteger(+month) || !Number.isInteger(+day)) return null;
     return { schemaVersion: DATE_ANCHOR_SCHEMA, chatId: String(chatId), month: +month, day: +day, source: source === 'auto' || source === 'detected' || source === 'calibration' ? source : 'explicit' };
 }
-export function normalizeChatAnchor(value, chatId) {
+export function normalizeChatAnchor(value, chatId, calendar = null) {
     if (!value || value.schemaVersion !== DATE_ANCHOR_SCHEMA || String(value.chatId) !== String(chatId || '')) return null;
     const a = value.anchor && typeof value.anchor === 'object' ? value.anchor : value;
     if (!Number.isInteger(+a.month) || !Number.isInteger(+a.day)) return null;
     const calibration = a.calibration && typeof a.calibration === 'object' && Number.isInteger(+a.calibration.weekday)
         ? { refMonth: a.calibration.refMonth != null && Number.isInteger(+a.calibration.refMonth) ? +a.calibration.refMonth : +a.month, refDay: a.calibration.refDay != null && Number.isInteger(+a.calibration.refDay) ? +a.calibration.refDay : +a.day, weekday: +a.calibration.weekday, floor: a.calibration.floor != null && Number.isInteger(+a.calibration.floor) ? +a.calibration.floor : null, sourceFloor: a.calibration.sourceFloor != null && Number.isInteger(+a.calibration.sourceFloor) ? +a.calibration.sourceFloor : null, swipe: a.calibration.swipe == null ? null : String(a.calibration.swipe) }
         : null;
-    const year = normalizeAnchorYear(a.year);
+    const year = normalizeStoryYear(a.year, calendar);
     const eraLabel = typeof a.eraLabel === 'string' && a.eraLabel.trim() ? a.eraLabel.trim() : null;
     return { month: +a.month, day: +a.day, ...(year != null ? { year } : {}), ...(eraLabel ? { eraLabel } : {}), source: a.source || value.source || 'unknown', ...(calibration ? { calibration } : {}) };
 }
 export function unresolvedLegacyAnchor(identity = null) { return { status: 'unresolved', reason: 'legacy-global-anchor-needs-explicit-claim', identity }; }
 
-export function createChatAnchorRepository({ chatId, read, write, writeConfirmed, legacy = null, claimMarkerRead = null } = {}) {
+export function createChatAnchorRepository({ chatId, calendar, read, write, writeConfirmed, legacy = null, claimMarkerRead = null } = {}) {
     const id = () => String(typeof chatId === 'function' ? chatId() || '' : chatId || '');
     const localRecord = () => { try { return read?.() || null; } catch { return null; } };
-    const local = () => { const r = localRecord(); if (r?.state === 'auto') return null; return r?.state === 'set' ? normalizeChatAnchor(r, id()) : normalizeChatAnchor(r?.anchor ? r : null, id()); };
+    const local = () => {
+        const r = localRecord();
+        if (r?.state === 'auto' || (r?.state !== 'set' && !r?.anchor)) return null;
+        return normalizeChatAnchor(r, id(), calendar?.());
+    };
     const legacyValue = () => { try { return typeof legacy === 'function' ? legacy() : legacy; } catch { return null; } };
     const legacyPending = () => {
         if (localRecord()?.state === 'auto' || local()) return null;
@@ -43,7 +40,7 @@ export function createChatAnchorRepository({ chatId, read, write, writeConfirmed
     const setRecord = (month, day, source = 'explicit', options = {}) => {
         const a = makeChatAnchor(id(), month, day, source);
         if (!a) return null;
-        const year = normalizeAnchorYear(options.year);
+        const year = normalizeStoryYear(options.year, calendar?.());
         if (year != null) a.year = year;
         if (typeof options.eraLabel === 'string' && options.eraLabel.trim()) a.eraLabel = options.eraLabel.trim();
         const calibration = options.calibration || (source === 'calibration' ? options : null);
