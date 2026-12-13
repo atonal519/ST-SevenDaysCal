@@ -1,6 +1,7 @@
 export const DATE_ANCHOR_SCHEMA = 1;
 export const DATE_ANCHOR_STORE_KEY = 'date-anchor-user';
-import { normalizeStoryYear, validateCalendarDescriptor as formalCalendarValidator } from '../business/calendar/validator.js';
+import { validateCalendarDescriptor as formalCalendarValidator } from '../business/calendar/validator.js';
+import { normalizeStoryYear } from '../business/calendar/date.js';
 const clone = value => value == null ? value : JSON.parse(JSON.stringify(value));
 
 export function makeChatAnchor(chatId, month, day, source = 'explicit') {

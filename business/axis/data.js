@@ -5,6 +5,7 @@ import { saveSettingsDebounced } from '../../../../../../script.js';
 import { extractDayFromTime } from '../../utils/cn-date.js';
 import { getContext } from '../../../../../extensions.js';
 import { validateCalendarDescriptor as validateFormalCalendarDescriptor } from '../calendar/validator.js';
+import { calendarIdentity, GREGORIAN_MONTH_DAYS, isGregorian, normalizeStoryYear } from '../calendar/date.js';
 const ALM_TYPES = ['festival', 'birthday', 'anniversary', 'custom'];
 
 function almId() { return 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
@@ -69,8 +70,8 @@ function monthDayFromDayKey(key, cal = loadCalDesc()) {
     if ((m = String(key).match(/^(\d+)-(\d+)-(\d+)$/)) || (m = String(key).match(/^cn-(\d+)-(\d+)-(\d+)$/))) {
         const md = almValidMonthDay({ month: +m[2], day: +m[3] }, cal);   // 严格按当前历校验；越界=不可信来源，返回 null 让链继续
         if (!md) return null;
-        const year = +m[1];
-        return year >= 0 ? { ...md, year } : md;
+        const year = normalizeStoryYear(m[1], cal);
+        return year == null ? null : { ...md, year };
     }
     return null;
 }
@@ -114,10 +115,10 @@ function weekdayAdjacent(text) {
     return null;
 }
 
-const _DATE_WEEKDAY_RE = /(?:(\d{4})\s*[-/年]\s*(\d{1,2})\s*[-/月]\s*(\d{1,2})\s*日?|(?:第\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日?)\s*[\s·.,，、｜|/／~〜—\-]{0,3}(?:(?:星期|週|周|礼拜|禮拜)\s*([一二三四五六日天])|\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b)/i;
+const _DATE_WEEKDAY_RE = /(?:(?<!\d)(\d{4,5})\s*[-/年]\s*(\d{1,2})\s*[-/月]\s*(\d{1,2})\s*日?|(?:第\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日?)\s*[\s·.,，、｜|/／~〜—\-]{0,3}(?:(?:星期|週|周|礼拜|禮拜)\s*([一二三四五六日天])|\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b)/i;
 
 function validRealDate(year, month, day) {
-    if (![year, month, day].every(Number.isInteger) || month < 1 || month > 12 || day < 1 || day > 31) return null;
+    if (![year, month, day].every(Number.isInteger) || normalizeStoryYear(year, null) == null || month < 1 || month > 12 || day < 1 || day > 31) return null;
     const d = new Date(0);
     d.setHours(0, 0, 0, 0);
     d.setFullYear(year, month - 1, day);
@@ -139,20 +140,20 @@ function weekdayAdjacentDate(text, validateRealYear = true) {
 }
 
 function calRealWeekdayRef(timeStr, cal = loadCalDesc()) {
-    if (cal !== DEFAULT_CAL) return null;                                     // 自定义历法：现实公历周几无意义
+    if (!isGregorian(cal)) return null;                                       // 自定义历法：现实公历周几无意义
     const m = /^(\d+)-(\d+)-(\d+)$/.exec(extractDayFromTime(timeStr) || '');  // 纯阿拉伯 YYYY-M-D，排除 day-N / cn-
     if (!m) return null;
+    const d = validRealDate(+m[1], +m[2], +m[3]);
+    if (!d) return null;
     const refDoy = almDayOfYear(+m[2], +m[3], cal);
     const tok = weekdayAdjacent(timeStr);            // 时间串里紧贴日期写死的周几：剧情自洽 > 真实公历，压过 getDay()
     if (tok != null) return { refDoy, refWd: tok };
-    const d = validRealDate(+m[1], +m[2], +m[3]);
-    if (!d) return null;
     return { refDoy, refWd: d.getDay() };
 }
 
 // 只读取日期旁明确写出的周几；不做 getDay 推算，供星期优先级第一阶段使用。
 function calExplicitWeekdayRef(timeStr, cal = loadCalDesc()) {
-    const pair = weekdayAdjacentDate(timeStr, cal === DEFAULT_CAL);
+    const pair = weekdayAdjacentDate(timeStr, isGregorian(cal));
     if (!pair) return null;
     const md = almValidMonthDay({ month: pair.month, day: pair.day }, cal);
     return md ? { refDoy: almDayOfYear(md.month, md.day, cal), refWd: pair.wd } : null;
@@ -297,8 +298,6 @@ function getCalDescKey() { return keyDesc('caldesc', 'user', ''); }   // 固定 
 
 function normalizeCalDesc(raw) {
     if (!raw || typeof raw !== 'object') return null;
-    const explicitKind = raw.kind === 'gregorian' || raw.kind === 'custom' ? raw.kind : 'custom';
-    const id = String(raw.id || (explicitKind === 'gregorian' ? 'default-gregorian' : 'custom-calendar')).trim();
     const revision = Number.isInteger(raw.revision) && raw.revision > 0 ? raw.revision : 1;
     const weekdayCycle = Number.isInteger(raw.weekdayCycle) && raw.weekdayCycle > 0 ? raw.weekdayCycle : 7;
     const era = String(raw.era || '').trim().slice(0, 24);
@@ -315,7 +314,7 @@ function normalizeCalDesc(raw) {
     for (const key of ['epochYear', 'epochOrdinal', 'epochWeekday']) if (Number.isInteger(raw[key])) epoch[key] = raw[key];
     if (raw.absoluteCycle === true) epoch.absoluteCycle = true;
     const displayStyle = raw.displayStyle === 'classical' ? 'classical' : 'numeric';
-    return { kind: explicitKind, id, revision, weekdayCycle, era, title, displayStyle, months, ...epoch };
+    return { ...calendarIdentity({ ...raw, months, weekdayCycle }), revision, weekdayCycle, era, title, displayStyle, months, ...epoch };
 }
 
 function saveCalDesc(desc) {
@@ -323,8 +322,6 @@ function saveCalDesc(desc) {
     if (!n) return false;
     return writeStore(getCalDescKey(), { ...n, ts: Date.now() });
 }
-
-const ALM_DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
 const DEFAULT_CAL = Object.freeze({
     kind  : 'gregorian',
@@ -334,7 +331,7 @@ const DEFAULT_CAL = Object.freeze({
     displayStyle: 'numeric',
     era   : '',
     title : '',
-    months: Object.freeze(ALM_DAYS_IN_MONTH.map((d, i) => Object.freeze({ name: `${i + 1}月`, days: d }))),
+    months: Object.freeze(GREGORIAN_MONTH_DAYS.map((d, i) => Object.freeze({ name: `${i + 1}月`, days: d }))),
 });
 
 function _cal(cal) { return (cal && Array.isArray(cal.months) && cal.months.length) ? cal : DEFAULT_CAL; }
@@ -368,8 +365,7 @@ function cloneCalDesc(cal) {
     for (const key of ['epochYear', 'epochOrdinal', 'epochWeekday']) if (Number.isInteger(src[key])) epoch[key] = src[key];
     if (src.absoluteCycle === true) epoch.absoluteCycle = true;
     return {
-        kind: src.kind === 'gregorian' ? 'gregorian' : 'custom',
-        id: String(src.id || (src.kind === 'gregorian' ? 'default-gregorian' : 'custom-calendar')),
+        ...calendarIdentity(src),
         revision: Number.isInteger(src.revision) && src.revision > 0 ? src.revision : 1,
         weekdayCycle: Number.isInteger(src.weekdayCycle) && src.weekdayCycle > 0 ? src.weekdayCycle : 7,
         era: String(src.era || ''),
@@ -437,6 +433,7 @@ function sortCalendarTemplatesForCurrent(list, currentTemplateId) {
 // 聊天日期读取：从最新楼回扫最近一处明确日期，并限制超长聊天的扫描量。
 function almDateFromChat(explicitWeekdayOnly = false, cal = loadCalDesc()) {
     const msgs = getContext().chat || [];
+    const gregorian = isGregorian(cal);
     let scanned = 0;
     for (let i = msgs.length - 1; i >= 0 && scanned < ALM_CHAT_SCAN_LIMIT; i--) {
         const msg = msgs[i];
@@ -444,19 +441,19 @@ function almDateFromChat(explicitWeekdayOnly = false, cal = loadCalDesc()) {
         scanned++;
         const raw = String(msg.mes);
         if (explicitWeekdayOnly) {
-            const pair = weekdayAdjacentDate(raw, cal === DEFAULT_CAL);
+            const pair = weekdayAdjacentDate(raw, gregorian);
             if (!pair) continue;
             const md = almValidMonthDay({ month: pair.month, day: pair.day }, cal);
             if (!md) continue;
-            return { month: md.month, day: md.day, ...(pair.year != null ? { year: pair.year } : {}), date: cal === DEFAULT_CAL ? pair.date : null, wd: pair.wd };
+            return { month: md.month, day: md.day, ...(pair.year != null ? { year: pair.year } : {}), date: pair.date, wd: pair.wd };
         }
         const key = extractDayFromTime(raw);
-        const md  = monthDayFromDayKey(key);
+        const md  = monthDayFromDayKey(key, cal);
         if (!md) continue;
         let date = null;
         const ymd = /^(\d+)-(\d+)-(\d+)$/.exec(String(key));  // 纯阿拉伯 → 带真实年，可取现实周几；排除 cn-
-        if (ymd && cal === DEFAULT_CAL) date = validRealDate(+ymd[1], +ymd[2], +ymd[3]);
-        if (ymd && cal === DEFAULT_CAL && !date) continue; // 默认历法严格拒绝 Date 自动归一化结果
+        if (ymd && gregorian) date = validRealDate(+ymd[1], +ymd[2], +ymd[3]);
+        if (ymd && gregorian && !date) continue;
         // 同楼里紧贴日期的「状态栏周几」token：供上层压过真实 getDay()（写死的剧情周几 > 公历）。缺则 null，退回 getDay。
         const wd = weekdayAdjacent(raw);
         if (explicitWeekdayOnly && wd == null) continue;
@@ -502,7 +499,6 @@ export {
     getCalDescKey,
     normalizeCalDesc,
     saveCalDesc,
-    ALM_DAYS_IN_MONTH,
     DEFAULT_CAL,
     _cal,
     calYearLen,

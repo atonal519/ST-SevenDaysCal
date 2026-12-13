@@ -47,10 +47,13 @@ test('a floor and its swipe keep the custom year on snapshot write and read', as
     try {
         const { writeSnapshot, readSnapshot, SNAP_KEY } = await import('../snapshot.js');
         const { chat } = await import('../../../extensions.js');
-        assert.equal(writeSnapshot(0, { calendar: custom, anchor }), true);
-        assert.deepEqual(chat[0].swipe_info[0].extra[SNAP_KEY].anchor, anchor);
-        assert.deepEqual(readSnapshot(0).anchor, anchor);
-        assert.equal(writeSnapshot(0, { calendar: custom, anchor }), false);
+        const oldFlags = { ...custom, kind: 'gregorian', id: 'default-gregorian' };
+        for (const calendar of [custom, oldFlags]) {
+            assert.equal(writeSnapshot(0, { calendar, anchor }), true);
+            assert.deepEqual(chat[0].swipe_info[0].extra[SNAP_KEY].anchor, anchor);
+            assert.deepEqual(readSnapshot(0).anchor, anchor);
+            assert.equal(writeSnapshot(0, { calendar, anchor }), false);
+        }
     } finally { hooks.deregister(); }
 });
 

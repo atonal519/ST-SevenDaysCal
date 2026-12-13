@@ -5,7 +5,7 @@
 
 import { getContext } from '../../../extensions.js';
 import { isValidCalendarDescriptor, resolveSnapshotCalendar } from './runtime/chat-date-anchor.js';
-import { normalizeStoryYear } from './business/calendar/validator.js';
+import { normalizeStoryYear } from './business/calendar/date.js';
 import { hasLegacyChatStorage, prepareNormalChatStoreForSave, registerChatStorageContext } from './runtime/chat-storage.js';
 
 registerChatStorageContext(getContext);

@@ -1,4 +1,6 @@
 // 完整纪年 ordinal，纯函数、无宿主依赖。
+import { isGregorian, normalizeStoryYear } from '../calendar/date.js';
+
 function gregorianOrdinal(date) {
     const year = +date.year, month = +date.month, day = +date.day;
     if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day) || month < 1 || month > 12 || day < 1) return null;
@@ -10,8 +12,8 @@ function gregorianOrdinal(date) {
 }
 
 export function calendarDayOrdinal(date, cal) {
-    if (!date || !cal || !Number.isFinite(+date.year) || !Number.isFinite(+date.month) || !Number.isFinite(+date.day)) return null;
-    if (cal.kind === 'gregorian') return gregorianOrdinal(date);
+    if (!date || !cal || normalizeStoryYear(date.year, cal) == null || !Number.isFinite(+date.month) || !Number.isFinite(+date.day)) return null;
+    if (isGregorian(cal)) return gregorianOrdinal(date);
     const months = Array.isArray(cal.months) ? cal.months : [];
     if (!months.length || date.month < 1 || date.month > months.length) return null;
     const days = Number(months[date.month - 1]?.days);

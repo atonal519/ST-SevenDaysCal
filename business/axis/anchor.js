@@ -13,8 +13,9 @@ import { extractDayFromTime } from '../../utils/cn-date.js';
 import { readStore } from '../../store.js';
 import { parseCalendar } from '../point/parse.js';
 import * as memory from '../../memory.js';
+import { isGregorian } from '../calendar/date.js';
 import {
-    DEFAULT_CAL, loadCalDesc, calYearLen, almDayOfYear, almClampInt, almItemCoversDoy,
+    loadCalDesc, calYearLen, almDayOfYear, almClampInt, almItemCoversDoy,
     almValidMonthDay, almDateFromChat, monthDayFromDayKey,
 } from './data.js';
 import { storyWeekdayRef, latestStoryClock } from './story-clock.js';
@@ -61,11 +62,12 @@ export function almTodayAnchorEvidence({ includePointFallback = true } = {}) {
         }
     } catch { /* 往下走 */ }
     // ③ 点：日程 StartDate（自定义历法不读取现实日期）
-    if (includePointFallback && loadCalDesc() === DEFAULT_CAL) {
+    const calendar = loadCalDesc();
+    if (includePointFallback && isGregorian(calendar)) {
         try {
             const saved = readStore(env.getCacheKey());
             if (saved?.raw) {
-                const { startDate } = parseCalendar(saved.raw, loadCalDesc());
+                const { startDate } = parseCalendar(saved.raw, calendar);
                 if (startDate instanceof Date && !isNaN(startDate)) {
                     const md = almValidMonthDay({ month: startDate.getMonth() + 1, day: startDate.getDate() });
                     if (md) return { ...md, year: startDate.getFullYear() };

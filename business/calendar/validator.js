@@ -1,11 +1,4 @@
-// 故事时间戳、聊天锚点和楼层快照共用年份范围。只有自定义历法允许五位年。
-export function normalizeStoryYear(value, calendar) {
-    if (typeof value !== 'number' && typeof value !== 'string') return null;
-    if (typeof value === 'string' && !value.trim()) return null;
-    const year = Number(value);
-    const custom = calendar?.kind === 'custom' && calendar.id !== 'default-gregorian';
-    return Number.isInteger(year) && year >= 0 && year <= (custom ? 99999 : 9999) ? year : null;
-}
+import { calendarIdentity } from './date.js';
 
 // 历法正式校验标准；轴数据层与 snapshot/runtime 共用，避免快照口径漂移。
 export function validateCalendarDescriptor(raw) {
@@ -23,5 +16,6 @@ export function validateCalendarDescriptor(raw) {
     const epoch = {};
     for (const key of ['epochYear', 'epochOrdinal', 'epochWeekday']) if (Number.isInteger(raw?.[key])) epoch[key] = raw[key];
     if (raw?.absoluteCycle === true) epoch.absoluteCycle = true;
-    return { value: { kind: raw?.kind === 'gregorian' ? 'gregorian' : 'custom', id: String(raw?.id || 'custom-calendar'), revision: Number.isInteger(raw?.revision) && raw.revision > 0 ? raw.revision : 1, weekdayCycle: Number.isInteger(raw?.weekdayCycle) && raw.weekdayCycle > 0 ? raw.weekdayCycle : 7, era, title, displayStyle, months: out, ...epoch } };
+    const weekdayCycle = Number.isInteger(raw?.weekdayCycle) && raw.weekdayCycle > 0 ? raw.weekdayCycle : 7;
+    return { value: { ...calendarIdentity({ ...raw, months: out, weekdayCycle }), revision: Number.isInteger(raw?.revision) && raw.revision > 0 ? raw.revision : 1, weekdayCycle, era, title, displayStyle, months: out, ...epoch } };
 }
