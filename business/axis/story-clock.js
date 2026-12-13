@@ -1,6 +1,7 @@
 import { _cnToNumber, _CN_MONTH_ALIAS, normalizeCnDateDigits } from '../../utils/cn-date.js';
+import { isGregorian, normalizeStoryYear } from '../calendar/date.js';
 const CLOCK_NAMESPACES = Object.freeze(['SDC', 'QQJ', 'myknots']);
-let deps = { loadCalendar: () => null, validMonthDay: () => null, validRealDate: null, defaultCalendar: null, monthDayFromKey: () => null, extractDay: () => null, cnToNumber: () => 0, monthAlias: {}, explicitWeekdayDate: () => null, context: () => null };
+let deps = { loadCalendar: () => null, validMonthDay: () => null, validRealDate: null, monthDayFromKey: () => null, extractDay: () => null, cnToNumber: () => 0, monthAlias: {}, explicitWeekdayDate: () => null, context: () => null };
 export function bindStoryClock(next = {}) { deps = { ...deps, ...next }; }
 const WEEKDAY_TEXT = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const WEEKDAY_ALIASES = /(?:周|週|星期|礼拜|禮拜)\s*([一二三四五六日天])|\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i;
@@ -42,8 +43,8 @@ function storyYear(value, calendar, structured) {
         if (/^(?:截至|来到|來到|后来|後來|我们|我們|此时|此時|时至|時至)$/.test(eraLabel)) return null;
         if (!/^[\u3400-\u9fff]{2}$/.test(eraLabel)) return null;
     }
-    const year = storyNumber(number);
-    if (!Number.isInteger(year) || year < 0 || year > 9999) return null;
+    const year = normalizeStoryYear(storyNumber(number), calendar);
+    if (year == null) return null;
     return { year, eraLabel, absoluteYear: !eraLabel || eraLabel === String(calendar?.title || '').trim() };
 }
 function parseStoryDate(text, calendarOverride = null, { structured = false } = {}) {
@@ -57,11 +58,11 @@ function parseStoryDate(text, calendarOverride = null, { structured = false } = 
     const end = structured ? '\\s*$' : '(?=$|[Tt\\s|｜,，]|周|週|星期|礼拜|禮拜)';
     const chinese = new RegExp(`^(?:([^\\n|｜,，;；]+?)\\s*年\\s*)?(${monthPattern})\\s*(?:第\\s*)?(初?${STORY_NUMERAL})\\s*日?${end}`);
     const digits = '[0-9０-９]';
-    const yearWidth = structured ? '+' : '{4}'; // 明确字段按数值校验；旧自由文本保四位 ISO 入口边界。
+    const gregorian = isGregorian(calendar);
+    const yearWidth = structured ? '+' : gregorian ? '{4}' : '{4,5}'; // 公历自由文本仍只识别四位年。
     const numeric = new RegExp(`^(?:(${digits}${yearWidth})\\s*[-/.]\\s*)?(${digits}{1,2})\\s*[-/.]\\s*(${digits}{1,2})(?:[Tt]\\d{1,2}:\\d{2}(?::\\d{2})?(?:[Zz]|[+-]\\d{2}:?\\d{2})?)?${end}`);
     const validate = (month, day, yearPart = null) => {
         const md = deps.validMonthDay({ month, day }, calendar); if (!md) return null;
-        const gregorian = calendar == null || calendar === deps.defaultCalendar || calendar.kind === 'gregorian' || calendar.id === 'default-gregorian' || (!calendar.kind && !calendar.id);
         if (yearPart && gregorian && yearPart.absoluteYear && typeof deps.validRealDate === 'function' && !deps.validRealDate(yearPart.year, month, day)) return null;
         return { ...md, ...(yearPart ? { year: yearPart.year } : {}), ...(yearPart?.eraLabel ? { eraLabel: yearPart.eraLabel } : {}) };
     };
@@ -356,7 +357,7 @@ export function parseJudgedDate(answer, calendarOverride = null) {
     if (/(?:年\s*[^\n|｜,，]{0,12}?月\s*[^\n|｜,，]{0,8}?日?)/.test(text)) return null;
     let match = text.match(/第?\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日?/);
     if (match) { const value = deps.validMonthDay({ month: +match[1], day: +match[2] }, calendar); if (value) return value; }
-    if (calendar !== deps.defaultCalendar) for (let i = 0; i < calendar.months.length; i++) {
+    if (!isGregorian(calendar)) for (let i = 0; i < (calendar?.months?.length ?? 0); i++) {
         const name = String(calendar.months[i].name || '').trim(); if (!name) continue;
         const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const found = text.match(new RegExp(escaped + '\\s*(?:第\\s*)?(初[零〇一二两兩三四五六七八九十廿卅壹贰貳叁參叄肆伍陆陸柒捌玖拾]|[零〇一二两兩三四五六七八九十廿卅壹贰貳叁參叄肆伍陆陸柒捌玖拾]+|\\d{1,2})\\s*日?'));

@@ -1,6 +1,6 @@
 // ─── 点（日程）域 · 文本 codec / 存取辅助（纯函数，零跨域依赖）────────────────────
 // 负责 <calendar_widget> 点日程结构的文本与对象互转；无 DOM、store 或 axis 依赖。
-import { calendarDate, formatCalendarDate, isGregorian, parseCalendarDate, validateCalendarDate } from '../calendar/date.js';
+import { calendarDate, formatCalendarDate, isGregorian, parseCalendarDate } from '../calendar/date.js';
 import { stripRecordWrappers } from '../utils/record-wrappers.js';
 import { normalizePointAdultMode, parsePointAdultProof, pointTicketPlan, verifyPointAdultContent, verifyPointAdultProof } from './adult.js';
 
@@ -245,14 +245,14 @@ export function parseCalendar(raw, calendar = null) {
     // would only skip the first line and treat the rest as content.
     const content = stripRecordWrappers((m ? m[1] : raw).replace(/<!--[\s\S]*?-->/g, ''), pointAnchorKind, completePointStructure);
 
-    const dateMatch = content.match(/^StartDate:\s*((?:\d{4}|null)-\d{1,2}-\d{1,2})/m);
+    const dateMatch = content.match(/^StartDate:\s*((?:\d{4,5}|null)-\d{1,2}-\d{1,2})/m);
     let startDate = null;
     if (dateMatch) {
-        const parsedDate = parseCalendarDate(dateMatch[1], calendar) || (Number(dateMatch[1].slice(5, 7)) > 12 ? calendarDate(+dateMatch[1].slice(0, 4), +dateMatch[1].slice(5, 7), +dateMatch[1].slice(8, 10)) : null);
+        const parsedDate = parseCalendarDate(dateMatch[1], calendar);
         if (parsedDate && isGregorian(calendar)) {
             const d = new Date(0); d.setHours(0, 0, 0, 0); d.setFullYear(parsedDate.year, parsedDate.month - 1, parsedDate.day);
             if (d.getFullYear() === parsedDate.year && d.getMonth() === parsedDate.month - 1 && d.getDate() === parsedDate.day) startDate = d;
-        } else if (parsedDate && validateCalendarDate(parsedDate, calendar)) startDate = parsedDate;
+        } else startDate = parsedDate;
     }
 
     const days = []; let cur = null; let inFuture = false; let future = null; let eventBuffer = ''; let eventMeta = null; let proofEligible = false;

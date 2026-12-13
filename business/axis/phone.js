@@ -11,7 +11,7 @@ function axisAnchor(record, chatId, calendar) {
     const local = normalizeChatAnchor(record, chatId, calendar);
     if (!local) return null;
     const { year, month, day, eraLabel } = local;
-    const days = calendar.months[month - 1]?.days;
+    const days = year == null ? calendar.months[month - 1]?.days : daysInMonth(calendar, month, year);
     if (!days || day < 1 || day > days) return null;
     return { month, day, ...(year != null ? { year } : {}), ...(eraLabel ? { eraLabel } : {}) };
 }
@@ -32,7 +32,7 @@ export function createAxisCalendarSource({ context, settings, normalizeCalendar,
         const calendar = saved || structuredClone(defaultCalendar);
         const anchor = axisAnchor(data?.[DATE_ANCHOR_STORE_KEY], chatId, calendar);
         if (hostId(context()) !== chatId) return null;
-        return { chatId, calendar, anchor, source: saved ? 'saved' : 'default' };
+        return { chatId, calendar, anchor, source: saved ? 'saved' : 'default', gregorian: isGregorian(calendar) };
     };
 }
 

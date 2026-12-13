@@ -1,3 +1,5 @@
+import { calendarIdentity } from './date.js';
+
 // 历法正式校验标准；轴数据层与 snapshot/runtime 共用，避免快照口径漂移。
 export function validateCalendarDescriptor(raw) {
     const displayStyle = raw?.displayStyle === 'classical' ? 'classical' : 'numeric';
@@ -14,5 +16,6 @@ export function validateCalendarDescriptor(raw) {
     const epoch = {};
     for (const key of ['epochYear', 'epochOrdinal', 'epochWeekday']) if (Number.isInteger(raw?.[key])) epoch[key] = raw[key];
     if (raw?.absoluteCycle === true) epoch.absoluteCycle = true;
-    return { value: { kind: raw?.kind === 'gregorian' ? 'gregorian' : 'custom', id: String(raw?.id || 'custom-calendar'), revision: Number.isInteger(raw?.revision) && raw.revision > 0 ? raw.revision : 1, weekdayCycle: Number.isInteger(raw?.weekdayCycle) && raw.weekdayCycle > 0 ? raw.weekdayCycle : 7, era, title, displayStyle, months: out, ...epoch } };
+    const weekdayCycle = Number.isInteger(raw?.weekdayCycle) && raw.weekdayCycle > 0 ? raw.weekdayCycle : 7;
+    return { value: { ...calendarIdentity({ ...raw, months: out, weekdayCycle }), revision: Number.isInteger(raw?.revision) && raw.revision > 0 ? raw.revision : 1, weekdayCycle, era, title, displayStyle, months: out, ...epoch } };
 }
