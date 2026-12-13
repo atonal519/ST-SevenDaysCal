@@ -92,7 +92,6 @@ import {
     almDayOfYear,
     ALM_WEEKDAYS,
     weekdayAdjacentDate,
-    validRealDate,
     almMonthDayFromDoy,
     almEndMonthDay,
     almItemCoversDoy,
@@ -180,7 +179,7 @@ const TERMINAL_STAGES = TERMINAL_LINE_STAGES;
 // point 域的状态、解析、提示词与渲染由 business/point/* 提供。
 import { pointState } from './business/point/state.js';
 import { parseCalendar, validateGeneratedCalendar, bindPointAdultTickets, parsePointEventRecord, firstPointEventBlock, replacePointEventBlock, buildPointInjectText, numberedPointList, mergePinnedPoints, forceStartDate } from './business/point/parse.js';
-import { isGregorian as isGregorianCalendar } from './business/calendar/date.js';
+import { isBuiltinCalendar } from './business/calendar/date.js';
 import { buildPrompt } from './business/point/prompt.js';
 import { bindPointRender, renderSchedule, scheduleDayCtx, scheduleDayLabel, TYPE_META } from './business/point/render.js';
 import { togglePointPinRaw, deletePointEventRaw, editPointDescription, editPointFields } from './business/point/mutations.js';
@@ -1062,7 +1061,7 @@ const axisCalendarActions = createAxisCalendarActions({
     linkCell: day => $in(`#sp-almanac-wrap .sp-alm-cell[data-day="${day}"]`).addClass('sp-alm-cell-linked'),
     hasLinked: () => $inAll('#sp-almanac-wrap .sp-alm-item-linked').length > 0,
 });
-const axisPromptBuilder = createAxisPromptBuilder({ loadCalDesc, calMonthCount, calYearLen, isGregorianCalendar, getCalDescInjectText });
+const axisPromptBuilder = createAxisPromptBuilder({ loadCalDesc, calMonthCount, calYearLen, isBuiltinCalendar, getCalDescInjectText });
 const buildAlmanacPrompt = axisPromptBuilder.buildAlmanacPrompt;
 const buildAnniversarySupplementPrompt = axisPromptBuilder.buildAnniversarySupplementPrompt;
 const axisGenerationController = createAxisGenerationController({
@@ -1150,12 +1149,11 @@ function bridgeAbortSignal(externalSignal, internalController) {
 bindStoryClock({
     loadCalendar: loadCalDesc,
     validMonthDay: almValidMonthDay,
-    validRealDate,
     monthDayFromKey: monthDayFromDayKey,
     extractDay: extractDayFromTime,
     cnToNumber: _cnToNumber,
     monthAlias: _CN_MONTH_ALIAS,
-    explicitWeekdayDate: (text, cal) => weekdayAdjacentDate(text, isGregorianCalendar(cal)),
+    explicitWeekdayDate: weekdayAdjacentDate,
     context: getContext,
     dayOfYear: almDayOfYear,
     calendarForFloor: calendarForStoryFloor,
@@ -1166,7 +1164,7 @@ const storyClockController = createStoryClockController({
     enabled: () => getSettings().storyClockEnabled !== false,
     settings: getSettings,
     // 与用户可编辑的 v2 时间戳正文分槽：历法每次刷新现读当前聊天，默认公历不额外注入。
-    calendarContext: () => { const cal = loadCalDesc(); return isGregorianCalendar(cal) && !cal.title ? '' : getCalDescInjectText(); },
+    calendarContext: () => { const cal = loadCalDesc(); return isBuiltinCalendar(cal) && !cal.title ? '' : getCalDescInjectText(); },
     peerState: () => extensionStoryClockState({ extensionNames, disabledExtensions: extension_settings.disabledExtensions, extensionSuffix: '/ST-QianQianJie', peerSettings: extension_settings.qianqianjie }),
 });
 const storyClockEnabled = () => getSettings().storyClockEnabled !== false;
@@ -1219,7 +1217,7 @@ const dateDetectionController = createDateDetectionController({
     completeStoryClock: clock => completeStoryClockPure(clock),
     identity: latestStoryOwnerIdentity,
     getCalibration: () => getStoryCalibration(charStableKey(getContext())),
-    prompt: () => { const cal = loadCalDesc(); return buildDateJudgePromptPure(isGregorianCalendar(cal) && !cal.title ? '' : getCalDescInjectText()); },
+    prompt: () => { const cal = loadCalDesc(); return buildDateJudgePromptPure(isBuiltinCalendar(cal) && !cal.title ? '' : getCalDescInjectText()); },
     callApi: callCustomApi,
     parse: parseJudgedDatePure,
     bridge: bridgeAbortSignal,
@@ -3010,7 +3008,7 @@ inlineFeature?.destroy?.();
 inlineFeature = createInlineFeature({
     getSettings, extensionSettings: extension_settings, getContext, loadAlmanac, almTodayAnchor, loadCalDesc,
     almWeekdayRef, almDayOfYear, almWeekdayFor, ALM_WEEKDAYS, escapeHtml, calMonthName, getDateAnchor,
-    charStableKey, readCacheRaw, getCacheKey, parseCalendar, weatherGlyph, calHasEra, validRealDate,
+    charStableKey, readCacheRaw, getCacheKey, parseCalendar, weatherGlyph, calHasEra,
     formatStoryClockHeadParts, storyClockEnabled, latestStoryClock, readStore,
     getLinesCacheKey, parseLines, linesFeature, snapshot, keyDesc, createWeekdayConsumerContext,
     storyWeekdayRefPure, ALM_CHAT_SCAN_LIMIT, pointInlineRenderer, axisInlineRenderer, $, _buildLedgerBlockHtml,

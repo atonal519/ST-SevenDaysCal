@@ -90,7 +90,7 @@ export function createCalendarManager(env = {}) {
     };
     const saveDraft = async () => {
         const m = ensure(); if (!m) return { ok: false, reason: 'missing-manager' };
-        captureDraft(); const checked = env.validate?.(m.draft); if (!checked?.value) { m.error = checked?.error || '历法格式不正确'; render(); return { ok: false, error: m.error }; }
+        captureDraft(); const checked = env.validate?.(m.draft, { editing: true }); if (!checked?.value) { m.error = checked?.error || '历法格式不正确'; render(); return { ok: false, error: m.error }; }
         const result = await env.commit?.(checked.value); if (!result?.ok) { if (!result?.cancelled) { m.error = result?.error || '历法保存失败'; render(); } return result || { ok: false }; }
         m.editing = false; m.draft = env.clone?.(result.cal) || result.cal; m.error = ''; render(); return result;
     };

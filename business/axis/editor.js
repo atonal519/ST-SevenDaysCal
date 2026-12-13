@@ -58,12 +58,14 @@ export function renderAxisEditor(env = {}) {
 export function renderAxisWeekdayHint(env = {}) {
     const cal = env.calendar();
     const month = env.clamp(env.monthValue(), 1, env.monthCount(cal), 1);
-    const day = env.clamp(env.dayValue(), 1, env.monthDays(cal, month), 1);
+    const maxDay = env.monthDays(cal, month), dayValue = env.dayValue();
+    const day = month === 2 && Number(dayValue) === 29 ? 29 : env.clamp(dayValue, 1, maxDay, 1);
+    const date = `${env.monthName(cal, month)}${day}日`;
+    if (day > maxDay) return date;
     const days = env.clamp(env.durationValue(), 1, env.yearLength(cal), 1);
     const ref = env.weekdayRef(cal);
     const wdIndex = env.weekdayFor(month, day, ref, cal);
     const wd = wdIndex == null ? '' : env.weekdays[wdIndex];
-    const date = `${env.monthName(cal, month)}${day}日`;
     if (days > 1) {
         const end = env.endMonthDay({ month, day, days }, cal);
         const endIndex = env.weekdayFor(end.month, end.day, ref, cal);

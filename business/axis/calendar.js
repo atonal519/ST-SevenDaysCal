@@ -7,6 +7,7 @@ import {
 import { almTodayAnchor, almWeekdayRef, almWeekdayFor } from './anchor.js';
 import { axisState } from './state.js';
 import { escapeHtml } from '../../utils/dom.js';
+import { calendarDate, ordinalOf } from '../calendar/date.js';
 
 export function renderAxisCalendar(env) {
     const cal = env.calendar?.() || loadCalDesc();
@@ -20,7 +21,8 @@ export function renderAxisCalendar(env) {
     const byDay = {};
     for (const it of items) {
         const days = almClampInt(it.days, 1, calYearLen(cal), 1);
-        const start = almDayOfYear(it.month, it.day, cal);
+        const start = ordinalOf(calendarDate(null,it.month,it.day), cal);
+        if (start == null) continue;
         for (let k = 0; k < days; k++) {
             const md = almMonthDayFromDoy(start + k, cal);
             if (md.month === month1) (byDay[md.day] ||= []).push(it);
@@ -28,7 +30,7 @@ export function renderAxisCalendar(env) {
     }
     const dim = calMonthDays(cal, month1);
     const anchor = env.today?.() || almTodayAnchor();
-    const ctx = { cal, wkRef, todayDoy: almDayOfYear(anchor.month, anchor.day, cal) };
+    const ctx = { cal, wkRef, todayDoy: ordinalOf(calendarDate(null,anchor.month,anchor.day),cal) };
     const selected = axisState._almanacCalDay;
     const head = wkRef == null ? '' : `<div class="sp-alm-weekhead">${['一', '二', '三', '四', '五', '六', '日'].map(w => `<div class="sp-alm-weekhead-cell">${w}</div>`).join('')}</div>`;
     const weekdayOfFirst = weekdayFor(month1, 1);

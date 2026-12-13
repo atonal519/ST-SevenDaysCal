@@ -25,12 +25,13 @@ export function getAlmanacInjectText(storyDate = null, { useFallbackAnchor = tru
     const NEAR_DAYS = 7;   // 「近期」窗口：未来 7 天内算临近（与楼内七天条同尺度）
     // 逐条算「距今几天」；多日节日今天正落区间内记「进行中」(d=-1) 置顶。与 sortAlmanacUpcoming 同口径。
     const scored = items.map(it => {
-        const active = almClampInt(it.days, 1, calYearLen(cal), 1) > 1 && almItemCoversDoy(it, todayDoy, cal);
-        return { it, d: active ? -1 : almDaysUntil(it.month, it.day, anchor, cal) };
+        const d = almDaysUntil(it.month, it.day, anchor, cal);
+        const active = d != null && almClampInt(it.days, 1, calYearLen(cal), 1) > 1 && almItemCoversDoy(it, todayDoy, cal);
+        return { it, d: active ? -1 : d };
     });
-    const near = scored.filter(x => x.d === -1 || x.d <= NEAR_DAYS)
+    const near = scored.filter(x => x.d != null && x.d <= NEAR_DAYS)
                        .sort((a, b) => a.d - b.d || byDate(a.it, b.it));
-    const rest = scored.filter(x => x.d !== -1 && x.d > NEAR_DAYS)
+    const rest = scored.filter(x => x.d == null || x.d > NEAR_DAYS)
                        .sort((a, b) => byDate(a.it, b.it));
     const nearWhen = x => x.d === -1 ? '进行中' : x.d === 0 ? '就是今天' : `还有 ${x.d} 天`;
     const out = [`【当前剧情日期】${calMonthName(cal, anchor.month)}${anchor.day}日`];

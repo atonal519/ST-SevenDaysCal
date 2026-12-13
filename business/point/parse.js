@@ -1,6 +1,6 @@
 // ─── 点（日程）域 · 文本 codec / 存取辅助（纯函数，零跨域依赖）────────────────────
 // 负责 <calendar_widget> 点日程结构的文本与对象互转；无 DOM、store 或 axis 依赖。
-import { calendarDate, formatCalendarDate, isGregorian, parseCalendarDate } from '../calendar/date.js';
+import { calendarDate, formatCalendarDate, isBuiltinCalendar, parseCalendarDate, validateCalendarDate } from '../calendar/date.js';
 import { stripRecordWrappers } from '../utils/record-wrappers.js';
 import { normalizePointAdultMode, parsePointAdultProof, pointTicketPlan, verifyPointAdultContent, verifyPointAdultProof } from './adult.js';
 
@@ -249,7 +249,7 @@ export function parseCalendar(raw, calendar = null) {
     let startDate = null;
     if (dateMatch) {
         const parsedDate = parseCalendarDate(dateMatch[1], calendar);
-        if (parsedDate && isGregorian(calendar)) {
+        if (parsedDate?.year != null && isBuiltinCalendar(calendar)) {
             const d = new Date(0); d.setHours(0, 0, 0, 0); d.setFullYear(parsedDate.year, parsedDate.month - 1, parsedDate.day);
             if (d.getFullYear() === parsedDate.year && d.getMonth() === parsedDate.month - 1 && d.getDate() === parsedDate.day) startDate = d;
         } else startDate = parsedDate;
@@ -446,15 +446,14 @@ export function serializeCalendar(days, future, startDate, calendar = null, star
     return out.join('\n');
 }
 
-// C·点永远从「今天」起排：固定闰年做基准，只借它的月/日与周几——年份在楼内点条 / 面板都不渲染
-// （_buildScheduleBlockHtml 只显示 月/日/周几），故 2024 对用户不可见，纯为拿到确定的周几与闰日 2/29。
+// 点的日期标签只显示月日，沿用已有的年份占位。
 export const POINT_ANCHOR_YEAR = 2024;
 
 // 把点的 StartDate 强钉到给定 month/day，保留天数 / 天气 / 事件 / 锁定——让点整体平移到「今天」。
 export function forceStartDate(raw, month, day, calendar = null) {
-    const { days, allDays, future } = parseCalendar(raw, calendar);
-    const startDate = isGregorian(calendar) ? new Date(POINT_ANCHOR_YEAR, month - 1, day) : calendarDate(null, month, day);
-    return serializeCalendar(allDays || days, future, startDate, calendar);
+    const { days, allDays, future, startDateToken } = parseCalendar(raw, calendar);
+    const startDate = calendarDate(isBuiltinCalendar(calendar) ? POINT_ANCHOR_YEAR : null, month, day);
+    return serializeCalendar(allDays || days, future, validateCalendarDate(startDate, calendar) ? startDate : null, calendar, startDateToken);
 }
 
 // 合并锁定（对齐 mergePinnedLines(oldRaw, aiRaw)）：从旧 raw 读出被锁事件（连同原所在天），

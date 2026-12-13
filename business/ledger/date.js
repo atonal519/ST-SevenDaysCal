@@ -37,6 +37,7 @@ export function ledgerDueInfo(entry, today = deps.today(), maxFloor = deps.floor
     }
     const to = deps.daysUntil(d.month, d.day, today);
     const since = deps.daysUntil(today.month, today.day, d);
+    if (to == null || since == null) return null;
     if (to === 0) return { 天数: 0, 过期: false };
     return to <= since ? { 天数: to, 过期: false } : { 天数: since, 过期: true };
 }

@@ -2,16 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { bindStoryClock, parseStoryClock, parseJudgedDate, completeStoryClock, storyClockNarrativeBody } from './story-clock.js';
 import { _cnToNumber } from '../../utils/cn-date.js';
+import { daysInMonth } from '../calendar/date.js';
 
 const gregorian = { kind: 'gregorian', months: [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31].map(days => ({ days })) };
 const named = { kind: 'custom', months: [{ name: '始月', days: 30 }, { name: '霜月', days: 30 }] };
 bindStoryClock({
     loadCalendar: () => gregorian, defaultCalendar: gregorian, cnToNumber: _cnToNumber,
-    validMonthDay: ({ month, day }, calendar) => Number.isInteger(month) && Number.isInteger(day) && day >= 1 && day <= (calendar.months[month - 1]?.days || 0) ? { month, day } : null,
-    validRealDate: (year, month, day) => {
-        const date = new Date(0); date.setUTCFullYear(year, month - 1, day);
-        return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
-    },
+    validMonthDay: ({ month, day }, calendar) => Number.isInteger(month) && Number.isInteger(day) && day >= 1 && day <= daysInMonth(calendar, month) ? { month, day } : null,
 });
 const marker = (date, edge = 'start', time = '06:00') => `<!-- SDC-${edge} | date=${date} | weekday=周一 | time=${time} -->`;
 
@@ -34,7 +31,7 @@ test('formal month names win over numeric aliases and calendar year semantics re
     assert.deepEqual(parseStoryClock(marker('太初历3412年月影之月三十五日'), calendar).startMeta.date, { month: 2, day: 35, year: 3412, eraLabel: '太初历' });
     assert.equal(parseStoryClock(marker('太初历3412年雾月初八'), calendar).startMeta.date, null);
     assert.equal(parseStoryClock(marker('公历标记2025年2月29日'), { ...gregorian, title: '公历标记' }).startMeta.date, null);
-    assert.deepEqual(parseStoryClock(marker('纪元标记2025年2月29日'), { ...gregorian, era: '纪元标记' }).startMeta.date, { month: 2, day: 29, year: 2025, eraLabel: '纪元标记' });
+    assert.equal(parseStoryClock(marker('纪元标记2025年2月29日'), { ...gregorian, era: '纪元标记' }).startMeta.date, null);
     assert.deepEqual(parseStoryClock(marker('743-11-30')).startMeta.date, { month: 11, day: 30, year: 743 });
     assert.equal(parseStoryClock(marker('10000-11-30')).startMeta.date, null);
     for (const date of ['太初历10000年4月8日', '太初历十千年4月8日', '太初历三千四百一十二年13月8日', '太初历三千四百一十二年4月31日']) assert.equal(parseStoryClock(marker(date)).startMeta.date, null, date);
@@ -59,24 +56,24 @@ test('five-digit custom years keep both clock boundaries and validate the config
 
 test('year zero uses the shared numeral grammar and preserves calendar and legacy era boundaries', () => {
     for (const year of ['0', '零', '〇', '０', '0000']) {
-        const date = `天历${year}年2月29日`;
+        const date = `天历${year}年2月28日`;
         const clock = parseStoryClock(marker(date) + '正文' + marker(date, 'end'));
-        assert.deepEqual(clock.startMeta.date, { month: 2, day: 29, year: 0, eraLabel: '天历' }, date);
+        assert.deepEqual(clock.startMeta.date, { month: 2, day: 28, year: 0, eraLabel: '天历' }, date);
         assert.equal(completeStoryClock(clock), true, date);
     }
-    for (const date of ['0000-02-29', '0-2-29', '零年2月29日']) {
-        assert.deepEqual(parseStoryClock(marker(date)).startMeta.date, { month: 2, day: 29, year: 0 }, date);
+    for (const date of ['0000-02-28', '0-2-28', '零年2月28日']) {
+        assert.deepEqual(parseStoryClock(marker(date)).startMeta.date, { month: 2, day: 28, year: 0 }, date);
     }
     const titled = { ...gregorian, title: '王国历' };
-    assert.deepEqual(parseStoryClock(marker('王国历零年2月29日'), titled).startMeta.date, { month: 2, day: 29, year: 0, eraLabel: '王国历' });
+    assert.deepEqual(parseStoryClock(marker('王国历零年2月28日'), titled).startMeta.date, { month: 2, day: 28, year: 0, eraLabel: '王国历' });
     assert.deepEqual(parseStoryClock(marker('长纪元零年霜月30日'), named).startMeta.date, { month: 2, day: 30, year: 0, eraLabel: '长纪元' });
-    for (const date of ['0000-02-29T09:00:00', '零年2月29日', '天历〇年2月29日', '【太初历】0年2月29日']) {
-        const expected = { month: 2, day: 29, year: 0, ...(date.includes('天历') ? { eraLabel: '天历' } : date.includes('太初历') ? { eraLabel: '太初历' } : {}) };
+    for (const date of ['0000-02-28T09:00:00', '零年2月28日', '天历〇年2月28日', '【太初历】0年2月28日']) {
+        const expected = { month: 2, day: 28, year: 0, ...(date.includes('天历') ? { eraLabel: '天历' } : date.includes('太初历') ? { eraLabel: '太初历' } : {}) };
         assert.deepEqual(parseStoryClock(`<!-- SDC-start ${date} 周六 09:00 -->`).startMeta.date, expected, date);
         assert.deepEqual(parseJudgedDate(date), expected, date);
     }
-    assert.deepEqual(parseJudgedDate('王国历零年2月29日', titled), { month: 2, day: 29, year: 0, eraLabel: '王国历' });
-    assert.equal(parseJudgedDate('太初历0年2月29日'), null, '旧长纪年仍要求登记或括号');
+    assert.deepEqual(parseJudgedDate('王国历零年2月28日', titled), { month: 2, day: 28, year: 0, eraLabel: '王国历' });
+    assert.equal(parseJudgedDate('太初历0年2月28日'), null, '旧长纪年仍要求登记或括号');
     for (const date of ['0000-02-30', '-0001-01-01', '10000-01-01']) assert.equal(parseStoryClock(marker(date)).startMeta.date, null, date);
 });
 
@@ -213,8 +210,8 @@ test('默认提示词合理补全时间并持续沿用，自定义与双插件�
     assert.match(prompt, /缺[少失][^\n]*合理补全[^\n]*年份/);
     assert.match(prompt, /年份[^\n]*星期/);
     assert.match(prompt, /(?:补全|确定)[^\n]*持续沿用/);
-    assert.match(prompt, /公历[^\n]*星期/);
-    assert.match(prompt, /已有故事星期优先沿用/);
+    assert.match(prompt, /365 天，二月 28 天/);
+    assert.match(prompt, /已有星期按剧情经过顺推/);
     assert.doesNotMatch(prompt, /不补造年份或星期|没有可靠年份时不要补写年份|没有依据时写“未知”/);
     assert.equal(buildStoryClockPrompt({ storyClockPrompt: '  逐字自定义  ' }), '  逐字自定义  ');
     const calls = []; let peer = { active: false, custom: false }; let settings = {};

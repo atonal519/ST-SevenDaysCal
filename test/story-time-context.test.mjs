@@ -13,7 +13,7 @@ import { drawTickets } from '../business/lines/vectors/draw.js';
 import { buildLinesPrompt } from '../business/lines/prompt.js';
 import { buildGenerationMemoryQuery } from '../runtime/generation-context.js';
 import { createSpaceContext } from '../business/space/context.js';
-import { isGregorian, normalizeStoryYear } from '../business/calendar/date.js';
+import { isBuiltinCalendar, normalizeStoryYear } from '../business/calendar/date.js';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = fs.readFileSync(path.join(repo, 'index.js'), 'utf8');
@@ -45,7 +45,7 @@ function productionStoryClock() {
     return vm.runInNewContext(`${parserRegion}\n({ bindStoryClock, latestStoryClock })`, {
         _cnToNumber: () => 0,
         _CN_MONTH_ALIAS: {},
-        isGregorian,
+        isBuiltinCalendar,
         normalizeStoryYear,
         normalizeCnDateDigits: value => String(value),
         calendar: defaultCalendar,
@@ -62,7 +62,7 @@ function productionStoryClockFormatter(name = 'formatStoryClockMeta') {
     const finish = uiSource.indexOf('export function calendarSummary', begin);
     assert.ok(begin >= 0 && finish > begin, 'production story-clock formatter region exists');
     const formatterRegion = uiSource.slice(begin, finish).replaceAll('export function ', 'function ');
-    return vm.runInNewContext(`${formatterRegion}\n${name}`, { isGregorian });
+    return vm.runInNewContext(`${formatterRegion}\n${name}`, { isBuiltinCalendar });
 }
 
 test('unconfirmed structured fields display without machine keys and custom fallback keeps its own weekday', () => {

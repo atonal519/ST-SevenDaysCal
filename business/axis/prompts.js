@@ -1,18 +1,18 @@
 export function createAxisPromptBuilder(env = {}) {
-    const { loadCalDesc, calMonthCount, calYearLen, isGregorianCalendar, getCalDescInjectText } = env;
+    const { loadCalDesc, calMonthCount, calYearLen, isBuiltinCalendar, getCalDescInjectText } = env;
 function buildAlmanacPrompt(userName, charName) {
     const cal = loadCalDesc();
     const monthCount = calMonthCount(cal);
     const yearLen = calYearLen(cal);
     const maxDim = Math.max(...cal.months.map(month => month.days));
-    const gregorian = isGregorianCalendar(cal);
-    const calendarRule = gregorian
-        ? '按故事世界设定使用公历月日；现实背景依据有据的地域与时代判断节庆，古代、架空、幻想或科幻背景即使沿用公历网格，也按该世界设定构建自洽节令，不套用无关地区节日。'
+    const builtin = isBuiltinCalendar(cal);
+    const calendarRule = builtin
+        ? '内置历法固定 365 天、二月 28 天。现实背景按故事的地域与时代安排节庆，架空世界按设定建立节令。'
         : `本世界使用现行自定义历法：${getCalDescInjectText()}；严格使用配置的月份和日数，不套公历日期或现实地区节日。`;
-    const dateRange = gregorian
-        ? 'month 为 1–12，day 为该公历月的合法日期。'
+    const dateRange = builtin
+        ? 'month 为 1–12，day 为该月的合法日期。'
         : `month 为 1–${monthCount}，day 为该配置月的合法日期（最多 ${maxDim}）。`;
-    const holidayRule = gregorian
+    const holidayRule = builtin
         ? '现实背景先完整覆盖当地全年基础法定及公共假日，再补充重要文化节庆；地域与时代依据故事设定，浮动节日按故事年份落到月日。剧情未提及或角色尚未庆祝的当地节日也应列入'
         : '按世界观、地域与时代覆盖既有基础节令，并补全重要文化节庆；已确立的节日优先保留，使用现行历法安排日期';
     const creativeRule = '架空世界的节庆设定不足时，可依据季节、生产生活、信仰、制度及地域文化合理创作节日名称、日期与习俗。角色是否参与节庆沿用已发生剧情。';
@@ -33,8 +33,8 @@ function buildAnniversarySupplementPrompt(userName, charName, existingList) {
     const cal = loadCalDesc();
     const monthCount = calMonthCount(cal);
     const maxDim = Math.max(...cal.months.map(month => month.days));
-    const calendarRule = isGregorianCalendar(cal)
-        ? '使用公历月日。'
+    const calendarRule = isBuiltinCalendar(cal)
+        ? '内置历法固定 365 天、二月 28 天。'
         : `使用现行自定义历法：${getCalDescInjectText()}；月序为 1-${monthCount}，day 不超过该月配置日数（最多 ${maxDim}），不套公历。`;
     const already = existingList?.trim()
         ? `【已在历上】不要重复这些条目；措辞不同但指向同一事件或同一天也算重复：\n${existingList}\n`

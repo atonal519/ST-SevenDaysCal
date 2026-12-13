@@ -13,7 +13,7 @@ test('calendar date construction distinguishes explicit zero from unknown and in
     for (const year of [null, undefined, '', ' ', '\t\n', false, true]) {
         const date = calendarDate(year, 1, 1);
         assert.equal(date.year, null, String(year));
-        assert.equal(validateCalendarDate(date), false, String(year));
+        assert.equal(validateCalendarDate(date), true, String(year));
     }
     for (const year of ['unknown', NaN, {}, []]) {
         const date = calendarDate(year, 1, 1);
@@ -22,15 +22,16 @@ test('calendar date construction distinguishes explicit zero from unknown and in
     }
 });
 
-test('Gregorian year zero keeps leap days, weekdays and ordinal round trips', () => {
-    const leap = { year: 0, month: 2, day: 29 };
-    assert.equal(validateCalendarDate(leap), true);
-    assert.equal(daysInMonth(null, 2, 0), 29);
-    assert.equal(weekdayFor({ year: 0, month: 1, day: 1 }), 6);
-    assert.equal(ordinalOf(leap), 60);
-    assert.deepEqual(dateFromOrdinal(60, null, 0), leap);
-    assert.deepEqual(parseCalendarDate(formatCalendarDate(leap)), leap);
-    assert.equal(calendarDayOrdinal({ year: 0, month: 1, day: 1 }, { kind: 'gregorian' }), -719528);
+test('built-in year zero follows the fixed February and story weekday reference', () => {
+    const lastDay = { year: 0, month: 2, day: 28 };
+    assert.equal(validateCalendarDate(lastDay), true);
+    assert.equal(daysInMonth(null, 2, 0), 28);
+    assert.equal(weekdayFor({ year: 0, month: 1, day: 1 }), null);
+    assert.equal(ordinalOf(lastDay), 59);
+    assert.equal(weekdayFor(lastDay, null, { ordinal: 58, weekday: 2 }), 3);
+    assert.deepEqual(dateFromOrdinal(59, null, 0), lastDay);
+    assert.deepEqual(parseCalendarDate(formatCalendarDate(lastDay)), lastDay);
+    assert.equal(calendarDayOrdinal({ year: 0, month: 1, day: 1 }, { kind: 'gregorian' }), 0);
     assert.equal(daysBetweenCalendarDates({ year: 0, month: 12, day: 31 }, { year: 1, month: 1, day: 1 }, { kind: 'gregorian' }), 1);
     assert.equal(validateCalendarDate({ year: 0, month: 2, day: 30 }), false);
     assert.equal(validateCalendarDate({ year: 1, month: 2, day: 29 }), false);
@@ -40,7 +41,7 @@ test('Gregorian year zero keeps leap days, weekdays and ordinal round trips', ()
 test('calendar arithmetic crosses zero to one and stops at the nonnegative year boundary', () => {
     assert.deepEqual(addCalendarDays({ year: 0, month: 12, day: 31 }, 1), { year: 1, month: 1, day: 1 });
     assert.deepEqual(addCalendarDays({ year: 1, month: 1, day: 1 }, -1), { year: 0, month: 12, day: 31 });
-    assert.deepEqual(addCalendarDays({ year: 0, month: 2, day: 28 }, 1), { year: 0, month: 2, day: 29 });
+    assert.deepEqual(addCalendarDays({ year: 0, month: 2, day: 28 }, 1), { year: 0, month: 3, day: 1 });
     assert.equal(addCalendarDays({ year: 0, month: 1, day: 1 }, -1), null);
     const custom = { kind: 'custom', months: [{ name: '始月', days: 30 }, { name: '末月', days: 20 }], epochYear: 0, epochWeekday: 2 };
     const last = { year: 0, month: 2, day: 20 };
@@ -64,7 +65,7 @@ test('axis day keys retain zero in numeric and Chinese keys through the real dat
     } });
     try {
         const { monthDayFromDayKey } = await import(dataUrl);
-        for (const key of ['0000-02-29', '0-2-29', 'cn-0-2-29']) assert.deepEqual(monthDayFromDayKey(key), { month: 2, day: 29, year: 0 }, key);
+        for (const key of ['0000-02-28', '0-2-28', 'cn-0-2-28']) assert.deepEqual(monthDayFromDayKey(key), { month: 2, day: 28, year: 0 }, key);
         assert.deepEqual(monthDayFromDayKey('2026-4-8'), { month: 4, day: 8, year: 2026 });
         assert.equal(monthDayFromDayKey('cn-0-2-30'), null);
     } finally { hooks.deregister(); }

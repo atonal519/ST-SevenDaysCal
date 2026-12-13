@@ -6,9 +6,9 @@ import { createPhoneCalendarApi, createAxisCalendarSource } from './phone.js';
 import { createCalendarManager } from './manager.js';
 import { createAxisTransactionController } from './transaction.js';
 import { bindStoryClock, parseJudgedDate, parseStoryClock } from './story-clock.js';
-import { addCalendarDays, isGregorian } from '../calendar/date.js';
+import { addCalendarDays, isBuiltinCalendar } from '../calendar/date.js';
 import { daysBetweenCalendarDates } from './full-ordinal.js';
-import { parseCalendar } from '../point/parse.js';
+import { forceStartDate, parseCalendar } from '../point/parse.js';
 
 // 使用历法管理实际的读取和归一逻辑，只替换依赖宿主的入口。
 const dataUrl = new URL('./data.js', import.meta.url).href;
@@ -24,7 +24,7 @@ const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
     return nextResolve(specifier, context);
 } });
 const { DEFAULT_CAL, normalizeCalDesc, loadCalDesc, cloneCalDesc, validateCalendarDesc, loadCalendarTemplates,
-    almValidMonthDay, calMonthCount, calMonthDays, validRealDate, monthDayFromDayKey } = await import(dataUrl).finally(() => hooks.deregister());
+    almValidMonthDay, calMonthCount, calMonthDays, monthDayFromDayKey, normalizeAlmItem, almDateLabel, almItemCoversDoy } = await import(dataUrl).finally(() => hooks.deregister());
 const { set } = await import(stubUrl('../../store.js'));
 const { setTemplates } = await import(stubUrl('../../runtime/settings.js'));
 
@@ -52,10 +52,10 @@ test('axis returns the default year table and same-chat era without reading mess
     for (const [owner, key] of [[ctx, 'chat'], [data, 'almanac-user'], [ctx.chatMetadata, 'sp-ledger']]) {
         Object.defineProperty(owner, key, { get() { touched++; throw Error(key); } });
     }
-    const expected = { chatId: 'A', source: 'default', gregorian: true, calendar: loadCalDesc(), anchor: { year: 2025, month: 2, day: 15, eraLabel: '城历' } };
+    const expected = { chatId: 'A', source: 'default', calendar: loadCalDesc(), anchor: { year: 2025, month: 2, day: 15, eraLabel: '城历' } };
     const result = read();
     assert.deepEqual(result, expected);
-    assert.equal(result.calendar.months[1].days, 29);
+    assert.equal(result.calendar.months[1].days, 28);
     result.calendar.months[1].days = 1;
     result.anchor.eraLabel = '';
     assert.deepEqual(read(), expected);
@@ -74,7 +74,7 @@ test('saved calendars preserve month order, metadata and story years without lea
     repository.set(1, 50, 'explicit', { year: 3020, eraLabel: '王国历' });
     const before = structuredClone(data);
     const result = read();
-    assert.deepEqual(result, { chatId: 'A', source: 'saved', gregorian: false, calendar: loadCalDesc(), anchor: { year: 3020, month: 1, day: 50, eraLabel: '王国历' } });
+    assert.deepEqual(result, { chatId: 'A', source: 'saved', calendar: loadCalDesc(), anchor: { year: 3020, month: 1, day: 50, eraLabel: '王国历' } });
     result.calendar.months.reverse();
     result.calendar.months[0].name = 'changed';
     result.anchor.day = 1;
@@ -95,7 +95,7 @@ test('axis requires a matching active host chat and readable storage, and respec
     ctx.chatId = 'B';
     ctx.chatMetadata = {};
     assert.equal(read(), null);
-    assert.deepEqual(read('B'), { chatId: 'B', calendar: DEFAULT_CAL, source: 'default', gregorian: true, anchor: null });
+    assert.deepEqual(read('B'), { chatId: 'B', calendar: DEFAULT_CAL, source: 'default', anchor: null });
     assert.deepEqual(ctx.chatMetadata, {});
     for (const metadata of [null, { 'sp-storage': {} }, { 'sp-store': {} }, { 'sp-store': { data: [] } }]) {
         ctx.chatMetadata = metadata;
@@ -110,7 +110,7 @@ test('axis requires a matching active host chat and readable storage, and respec
 
 test('axis drops cleared, invalid or foreign anchors and falls back exactly like calendar management', () => {
     const { data, repository, read } = fixture({ months: [] });
-    assert.deepEqual(read(), { chatId: 'A', calendar: loadCalDesc(), source: 'default', gregorian: true, anchor: null });
+    assert.deepEqual(read(), { chatId: 'A', calendar: loadCalDesc(), source: 'default', anchor: null });
     repository.set(1, 3, 'explicit', { year: 0 });
     assert.deepEqual(read().anchor, { month: 1, day: 3, year: 0 });
     repository.set(1, 3, 'explicit', { eraLabel: '初元' });
@@ -156,29 +156,34 @@ test('editing the default through calendar management retains display-only Grego
         clone: cloneCalDesc, load: loadCalDesc, validate: validateCalendarDesc,
         readDraft: () => draft, commit: tx.commit,
     });
-    bindStoryClock({ loadCalendar: loadCalDesc, validMonthDay: almValidMonthDay, validRealDate, monthDayFromKey: monthDayFromDayKey });
+    bindStoryClock({ loadCalendar: loadCalDesc, validMonthDay: almValidMonthDay, monthDayFromKey: monthDayFromDayKey });
     const clockDay = raw => parseStoryClock(`<!-- SDC-start | date=${raw} | weekday=周一 | time=07:00 -->`).startMeta.date;
     try {
         manager.begin(); manager.startEditing();
         assert.equal((await manager.saveDraft()).ok, true);
         assert.equal(read().source, 'saved');
-        assert.equal(read().gregorian, true);
-        assert.equal(isGregorian(read().calendar), true);
+        assert.equal(isBuiltinCalendar(read().calendar), true);
         assert.equal(clockDay('王国历1900年2月29日'), null);
-        assert.equal(clockDay('王国历2000年2月29日').year, 2000);
+        assert.equal(clockDay('王国历2000年2月29日'), null);
+        assert.equal(clockDay('王国历2000年2月28日').year, 2000);
         assert.equal(clockDay('王国历12345年2月15日'), null);
         assert.equal(parseCalendar('StartDate: 12345-02-15', read().calendar).startDate, null);
         repository.set(2, 29, 'detected', { year: 1900 });
         assert.equal(read().anchor, null);
         repository.set(2, 29, 'detected', { year: 2000 });
-        assert.equal(read().anchor.year, 2000);
+        assert.equal(read().anchor, null);
+        draft = { ...draft, months: draft.months.map((month, i) => i === 1 ? { ...month, days: 29 } : month) };
+        manager.startEditing();
+        assert.equal((await manager.saveDraft()).ok, true);
+        assert.equal(read().calendar.kind, 'custom');
+        assert.equal(read().calendar.months[1].days, 29);
+        assert.equal(clockDay('王国历2025年2月29日').year, 2025);
 
         draft = { ...draft, months: [{ name: '始月', days: 50 }, { name: '霜月', days: 50 }] };
         manager.startEditing();
         assert.equal((await manager.saveDraft()).ok, true);
         assert.equal(data['caldesc-user'].kind, 'custom', 'the normal save path writes the effective rule');
         assert.equal(read().source, 'saved');
-        assert.equal(read().gregorian, false);
         assert.deepEqual(clockDay('王国历12345年霜月50日'), { year: 12345, month: 2, day: 50, eraLabel: '王国历' });
         assert.equal(clockDay('王国历12345年霜月51日'), null);
         assert.equal(clockDay('王国历0000年霜月50日').year, 0);
@@ -190,13 +195,40 @@ test('editing the default through calendar management retains display-only Grego
     } finally { manager.close(); }
 });
 
+test('point order skips the unused date in February and advances the story weekday', async () => {
+    const { buildScheduleDateContext, scheduleDateAtOffset, scheduleWeekdayAtOffset } = await import('../point/date-context.js');
+    const start = parseCalendar('StartDate: 2024-02-28', DEFAULT_CAL).startDate;
+    const context = buildScheduleDateContext(DEFAULT_CAL, start, { refDoy: 59, refWd: 2 });
+    assert.deepEqual(scheduleDateAtOffset(context, 1), { year: 2024, month: 3, day: 1 });
+    assert.equal(scheduleWeekdayAtOffset(context, 1), 3);
+    const yearEnd = buildScheduleDateContext(DEFAULT_CAL,{ year:2024,month:12,day:31 },{ refDoy:365,refWd:6 });
+    assert.deepEqual(scheduleDateAtOffset(yearEnd, 1), { year:2025,month:1,day:1 });
+    assert.equal(scheduleWeekdayAtOffset(yearEnd, 1), 0);
+    const old = '<calendar_widget>\nStartDate: 2024-02-29\n</calendar_widget>';
+    assert.equal(parseCalendar(old, DEFAULT_CAL).startDate, null);
+    assert.match(forceStartDate(old,2,29,DEFAULT_CAL),/StartDate: 2024-02-29/u);
+});
+
+test('a saved February 29 annual item keeps its date without landing on February 28 or March 1', () => {
+    const previous = { id:'old', name:'旧日纪念', type:'anniversary', month:2, day:29, days:2 };
+    const item = normalizeAlmItem(previous,DEFAULT_CAL);
+    assert.equal(item.day,29);
+    assert.equal(almDateLabel(item,DEFAULT_CAL),'2月29日');
+    assert.equal(almItemCoversDoy(item,59,DEFAULT_CAL),false);
+    assert.equal(almItemCoversDoy(item,60,DEFAULT_CAL),false);
+    assert.equal(previous.day,29);
+});
+
 test('legacy Gregorian flags on saved calendars and templates defer to the actual month table', () => {
+    const oldBuiltin = { ...DEFAULT_CAL, months: DEFAULT_CAL.months.map((month, i) => i === 1 ? { ...month, days: 29 } : month) };
+    const previous = fixture(oldBuiltin);
+    assert.equal(previous.read().calendar.months[1].days, 28);
+    assert.equal(previous.data['caldesc-user'].months[1].days, 29);
     const legacy = { ...DEFAULT_CAL, title: '王国历', months: [{ name: '始月', days: 50 }, { name: '霜月', days: 50 }] };
     const { data, read } = fixture(legacy);
     data['date-anchor-user'] = { schemaVersion: 1, state: 'set', chatId: 'A', anchor: { year: 12345, month: 2, day: 50 } };
     const before = structuredClone(data);
     assert.deepEqual(read().anchor, { year: 12345, month: 2, day: 50 });
-    assert.equal(read().gregorian, false);
     assert.deepEqual(data, before);
     const start = { year: 12345, month: 1, day: 50 };
     const next = { year: 12345, month: 2, day: 1 };

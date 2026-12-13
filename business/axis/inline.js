@@ -10,8 +10,14 @@ export function createAxisInlineRenderer(env = {}) {
         if (!cal || !anchor || !Number.isFinite(+anchor.month) || !Number.isFinite(+anchor.day)) return null;
         const total = env.yearLength(cal);
         const baseDoy = env.dayOfYear(anchor.month, anchor.day, cal);
-        const upcoming = items.map(it => ({ it, d: env.clamp(it.days, 1, total, 1) > 1 && env.itemCoversDoy(it, baseDoy, cal) ? -1 : env.daysUntil(it.month, it.day, anchor, cal) }))
+        const upcoming = items.map(it => {
+            const d = env.daysUntil(it.month, it.day, anchor, cal);
+            const active = d != null && env.clamp(it.days, 1, total, 1) > 1 && env.itemCoversDoy(it, baseDoy, cal);
+            return { it, d: active ? -1 : d };
+        })
+            .filter(({ d }) => Number.isFinite(d))
             .sort((a, b) => a.d - b.d || a.it.month - b.it.month || a.it.day - b.it.day).slice(0, 5);
+        if (!upcoming.length) return null;
         const rows = upcoming.map(({ it, d }) => {
             const meta = env.typeMeta(it.type);
             const days = env.clamp(it.days, 1, total, 1);

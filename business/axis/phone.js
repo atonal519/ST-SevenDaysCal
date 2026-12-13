@@ -1,4 +1,4 @@
-import { daysInMonth, isGregorian, weekdayFor } from '../calendar/date.js';
+import { daysInMonth } from '../calendar/date.js';
 import { daysBetweenCalendarDates } from './full-ordinal.js';
 import { ledgerEntryWithinCutoff } from '../ledger/date.js';
 import { effectivePluginEnabled } from '../../runtime/character-exclusion.js';
@@ -11,7 +11,7 @@ function axisAnchor(record, chatId, calendar) {
     const local = normalizeChatAnchor(record, chatId, calendar);
     if (!local) return null;
     const { year, month, day, eraLabel } = local;
-    const days = year == null ? calendar.months[month - 1]?.days : daysInMonth(calendar, month, year);
+    const days = daysInMonth(calendar, month);
     if (!days || day < 1 || day > days) return null;
     return { month, day, ...(year != null ? { year } : {}), ...(eraLabel ? { eraLabel } : {}) };
 }
@@ -32,7 +32,7 @@ export function createAxisCalendarSource({ context, settings, normalizeCalendar,
         const calendar = saved || structuredClone(defaultCalendar);
         const anchor = axisAnchor(data?.[DATE_ANCHOR_STORE_KEY], chatId, calendar);
         if (hostId(context()) !== chatId) return null;
-        return { chatId, calendar, anchor, source: saved ? 'saved' : 'default', gregorian: isGregorian(calendar) };
+        return { chatId, calendar, anchor, source: saved ? 'saved' : 'default' };
     };
 }
 
@@ -66,7 +66,7 @@ export function createPhoneCalendarSource(env) {
 
 // 月历只投影年度日期；短信另取截止范围内的刻度副本，不调用生成与保存入口。
 export function createPhoneCalendarApi({ read, readAxis, formatDate, selectSchedules, dueInfo, daysSince } = {}) {
-    const monthDays = (cal, month, year) => year == null ? Number(cal.months[month - 1]?.days || 0) : daysInMonth(cal, month, year);
+    const monthDays = daysInMonth;
     const ordinal = (date, cal) => cal.months.slice(0, date.month - 1).reduce((sum, _, i) => sum + monthDays(cal, i + 1, date.year), date.day);
     const yearLength = (cal, year) => cal.months.reduce((sum, _, i) => sum + monthDays(cal, i + 1, year), 0);
     const difference = (from, to, cal) => from.year != null && to.year != null ? daysBetweenCalendarDates(from, to, cal) : ordinal(to, cal) - ordinal(from, cal);
@@ -140,7 +140,7 @@ export function createPhoneCalendarApi({ read, readAxis, formatDate, selectSched
             if (reference && Number.isInteger(reference.weekday)) {
                 const delta = difference(reference, first, cal) + (year == null ? turn * yearLength(cal, null) : 0);
                 if (delta != null) weekday = ((reference.weekday + delta) % cycle + cycle) % cycle;
-            } else if (isGregorian(cal) && year != null) weekday = weekdayFor(first, cal);
+            }
             return {
                 year, month, monthName: cal.months[month - 1].name, title: String(cal.title || ''), eraLabel: String(today?.eraLabel || cal.era || ''), yearLabel: label({ ...today, year }, cal, 'year'),
                 today: today ? label(today, cal) : '',

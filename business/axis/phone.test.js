@@ -21,8 +21,8 @@ function fixture({ today = { year: 2026, month: 12, day: 30, weekday: 3 }, calen
   return { api, source, unchanged: () => assert.equal(JSON.stringify(source), before) };
 }
 
-test('phone month respects leap years and source weekday, projecting all four annual date types', () => {
-  for (const [year, days] of [[2025, 28], [2024, 29]]) {
+test('phone month uses a fixed February and source weekday, projecting all four annual date types', () => {
+  for (const [year, days] of [[2025, 28], [2024, 28]]) {
     const h = fixture({ today: { year, month: 2, day: 1, weekday: 1 }, items: [
       { id: 'a', name: '相识纪念日', type: 'anniversary', month: 2, day: 2, days: 1, note: '一起逛过书店', pin: true, source: 'user' },
       { id: 'b', name: '其他内容', type: 'custom', month: 2, day: 2 },

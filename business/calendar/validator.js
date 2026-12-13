@@ -1,7 +1,7 @@
-import { calendarIdentity } from './date.js';
+import { builtinMonthTable, calendarIdentity } from './date.js';
 
 // 历法正式校验标准；轴数据层与 snapshot/runtime 共用，避免快照口径漂移。
-export function validateCalendarDescriptor(raw) {
+export function validateCalendarDescriptor(raw, { editing = false } = {}) {
     const displayStyle = raw?.displayStyle === 'classical' ? 'classical' : 'numeric';
     const era = String(raw?.era || '').trim();
     if (era.length > 24) return { error: '纪年名过长' };
@@ -17,5 +17,7 @@ export function validateCalendarDescriptor(raw) {
     for (const key of ['epochYear', 'epochOrdinal', 'epochWeekday']) if (Number.isInteger(raw?.[key])) epoch[key] = raw[key];
     if (raw?.absoluteCycle === true) epoch.absoluteCycle = true;
     const weekdayCycle = Number.isInteger(raw?.weekdayCycle) && raw.weekdayCycle > 0 ? raw.weekdayCycle : 7;
-    return { value: { ...calendarIdentity({ ...raw, months: out, weekdayCycle }), revision: Number.isInteger(raw?.revision) && raw.revision > 0 ? raw.revision : 1, weekdayCycle, era, title, displayStyle, months: out, ...epoch } };
+    const identity = calendarIdentity({ ...raw, months: out, weekdayCycle }, !editing);
+    return { value: { ...identity, revision: Number.isInteger(raw?.revision) && raw.revision > 0 ? raw.revision : 1, weekdayCycle, era, title, displayStyle,
+        months: builtinMonthTable(identity, out), ...epoch } };
 }
