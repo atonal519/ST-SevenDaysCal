@@ -133,8 +133,11 @@ export function parseExcludeParams(text) {
     return [...new Set(String(text || '').split(/[\n,，]/).map(s => s.trim()).filter(Boolean))];
 }
 
-// 附加 JSON 只覆盖模型参数；连接、认证、消息与输出格式仍由构画请求合同决定。
-const ADDITIONAL_RESERVED_KEYS = new Set(['chat_completion_source', 'reverse_proxy', 'proxy_password', 'custom_url', 'custom_include_body', 'custom_include_headers', 'custom_exclude_body', 'base_url', 'api_key', 'apiKey', 'key', 'headers', 'secret_id', 'secretId', 'model', 'messages', 'prompt', 'json_schema', 'response_format', 'stream']);
+// 附加 JSON 覆盖模型参数；headers 块例外，作为 HTTP 请求头发送。
+// 连接地址、认证、消息与输出格式仍由构画请求合同决定。
+const ADDITIONAL_RESERVED_KEYS = new Set(['chat_completion_source', 'reverse_proxy', 'proxy_password', 'custom_url', 'custom_include_body', 'custom_include_headers', 'custom_exclude_body', 'base_url', 'api_key', 'apiKey', 'key', 'secret_id', 'secretId', 'model', 'messages', 'prompt', 'json_schema', 'response_format', 'stream']);
+// RFC 9110 的请求头名记号（token）。
+const HTTP_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 export function parseAdditionalParams(value) {
     if (value == null || typeof value === 'string' && !value.trim()) return {};
     if (typeof value !== 'string') throw new TypeError('附加参数须为 JSON 对象。');
@@ -153,6 +156,12 @@ export function parseAdditionalParams(value) {
     };
     validate(parsed);
     if (Object.keys(parsed).some(key => ADDITIONAL_RESERVED_KEYS.has(key))) throw new TypeError('附加参数不能覆盖连接、模型、消息或输出格式。');
+    // headers 块：随请求发送的 HTTP 请求头，须为「请求头名 → 字符串」的平铺对象；值不含控制字符。
+    const headers = parsed.headers;
+    if (headers !== undefined && (typeof headers !== 'object' || Array.isArray(headers) || !headers
+        || Object.entries(headers).some(([name, value]) => !HTTP_HEADER_NAME.test(name) || typeof value !== 'string' || /[\x00-\x08\x0a-\x1f\x7f]/.test(value)))) {
+        throw new TypeError('附加参数的 headers 须为合法请求头名到字符串值的对象。');
+    }
     return parsed;
 }
 
