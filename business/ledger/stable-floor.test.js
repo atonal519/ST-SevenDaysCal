@@ -229,3 +229,14 @@ test('a nine-field update naming an existing out-of-cutoff ID is not converted i
     assert.equal(plan.additions.length, 0);
     assert.equal(plan.patches.length, 0);
 });
+
+test('旧日期无法计算时，刻度周期保留锚点且不生成倒计时', () => {
+    const old = { year:2024, month:2, day:29 };
+    const now = { year:2024, month:3, day:1 };
+    const entry = {id:'old',类型:'周期',事由:'旧事',起始锚:{历日期:old},到期锚:{历日期:old}};
+    bindLedgerDate({daysUntil:()=>null});
+    assert.equal(ledgerDaysSince(entry,now),null);
+    assert.equal(ledgerDueInfo(entry,now),null);
+    assert.doesNotMatch(fmtLedgerForJudge(entry,now),/Infinity|今天到期|已过期|还有/u);
+    assert.deepEqual(entry.到期锚.历日期,old);
+});

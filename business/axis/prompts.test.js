@@ -7,7 +7,7 @@ function prompts(gregorian) {
     return createAxisPromptBuilder({
         loadCalDesc: () => cal, calMonthCount: value => value.months.length,
         calYearLen: value => value.months.reduce((sum, month) => sum + month.days, 0),
-        isGregorianCalendar: () => gregorian,
+        isBuiltinCalendar: () => gregorian,
         getCalDescInjectText: () => '六个配置月，每月三十天',
     });
 }

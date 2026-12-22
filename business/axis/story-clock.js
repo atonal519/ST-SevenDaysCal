@@ -1,6 +1,7 @@
 import { _cnToNumber, _CN_MONTH_ALIAS, normalizeCnDateDigits } from '../../utils/cn-date.js';
+import { isBuiltinCalendar, normalizeStoryYear } from '../calendar/date.js';
 const CLOCK_NAMESPACES = Object.freeze(['SDC', 'QQJ', 'myknots']);
-let deps = { loadCalendar: () => null, validMonthDay: () => null, validRealDate: null, defaultCalendar: null, monthDayFromKey: () => null, extractDay: () => null, cnToNumber: () => 0, monthAlias: {}, explicitWeekdayDate: () => null, context: () => null };
+let deps = { loadCalendar: () => null, validMonthDay: () => null, monthDayFromKey: () => null, extractDay: () => null, cnToNumber: () => 0, monthAlias: {}, explicitWeekdayDate: () => null, context: () => null };
 export function bindStoryClock(next = {}) { deps = { ...deps, ...next }; }
 const WEEKDAY_TEXT = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const WEEKDAY_ALIASES = /(?:周|週|星期|礼拜|禮拜)\s*([一二三四五六日天])|\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i;
@@ -42,9 +43,9 @@ function storyYear(value, calendar, structured) {
         if (/^(?:截至|来到|來到|后来|後來|我们|我們|此时|此時|时至|時至)$/.test(eraLabel)) return null;
         if (!/^[\u3400-\u9fff]{2}$/.test(eraLabel)) return null;
     }
-    const year = storyNumber(number);
-    if (!Number.isInteger(year) || year < 0 || year > 9999) return null;
-    return { year, eraLabel, absoluteYear: !eraLabel || eraLabel === String(calendar?.title || '').trim() };
+    const year = normalizeStoryYear(storyNumber(number), calendar);
+    if (year == null) return null;
+    return { year, eraLabel };
 }
 function parseStoryDate(text, calendarOverride = null, { structured = false } = {}) {
     if (calendarOverride?.resolved === false) return null;
@@ -57,12 +58,10 @@ function parseStoryDate(text, calendarOverride = null, { structured = false } = 
     const end = structured ? '\\s*$' : '(?=$|[Tt\\s|｜,，]|周|週|星期|礼拜|禮拜)';
     const chinese = new RegExp(`^(?:([^\\n|｜,，;；]+?)\\s*年\\s*)?(${monthPattern})\\s*(?:第\\s*)?(初?${STORY_NUMERAL})\\s*日?${end}`);
     const digits = '[0-9０-９]';
-    const yearWidth = structured ? '+' : '{4}'; // 明确字段按数值校验；旧自由文本保四位 ISO 入口边界。
+    const yearWidth = structured ? '+' : isBuiltinCalendar(calendar) ? '{4}' : '{4,5}';
     const numeric = new RegExp(`^(?:(${digits}${yearWidth})\\s*[-/.]\\s*)?(${digits}{1,2})\\s*[-/.]\\s*(${digits}{1,2})(?:[Tt]\\d{1,2}:\\d{2}(?::\\d{2})?(?:[Zz]|[+-]\\d{2}:?\\d{2})?)?${end}`);
     const validate = (month, day, yearPart = null) => {
         const md = deps.validMonthDay({ month, day }, calendar); if (!md) return null;
-        const gregorian = calendar == null || calendar === deps.defaultCalendar || calendar.kind === 'gregorian' || calendar.id === 'default-gregorian' || (!calendar.kind && !calendar.id);
-        if (yearPart && gregorian && yearPart.absoluteYear && typeof deps.validRealDate === 'function' && !deps.validRealDate(yearPart.year, month, day)) return null;
         return { ...md, ...(yearPart ? { year: yearPart.year } : {}), ...(yearPart?.eraLabel ? { eraLabel: yearPart.eraLabel } : {}) };
     };
     const parseCandidate = candidate => {
@@ -214,7 +213,7 @@ export const DEFAULT_STORY_CLOCK_PROMPT = [
 export const STORY_CLOCK_MACHINE_CONTRACT = [
     '【SDC机器合同·双向隔离】',
     'SDC-start 与 SDC-end 必须各自完整填写 date=… | weekday=… | time=… 三个字段，date 包含故事年份、月份与日。已有日期和纪年优先，缺失项依次参考上一楼时间戳、已发生正文、角色卡与世界书；资料仍不足时，合理补全符合世界观的年份、纪年及其余时间信息。补全后持续沿用同一时间锚，按实际剧情经过推进；跨日、跨年、倒叙按本楼对应时刻记录。年份可用中文、阿拉伯数字或世界观纪年，不拿系统或服务器现实年份补位。',
-    'weekday 使用周一至周日，已有故事星期优先沿用。公历年月日完整且没有故事星期依据时按该日期确定星期；架空历法沿已有星期锚推进，缺少星期参考时合理设定初始星期，之后按经过天数连续推进。世界设定明确没有星期制度时才写“未知”。自定义历法使用当前 calendar.months 中实际存在的正式月名和合法日数，不改写配置的月份。',
+    '内置历法每年 365 天，二月 28 天。已有星期按剧情经过顺推；缺少参考时可按世界观设定初始星期，没有星期制度时写“未知”。自定义历法使用已配置的月名与日数。',
     'SDC 是额外内部元数据。请先完整执行上下文中其他世界书的日期、历法、状态栏、时间与时间戳要求，不得因输出 SDC 而省略、合并、替代或改写它们。',
     '本楼仅按本提示指定的 SDC 格式输出一套 start/end；历史楼出现 QQJ、myknots 等同类标记时，不因此重复追加。世界书自身的独立输出要求仍须完整执行。',
 ].join('\n');
@@ -356,7 +355,7 @@ export function parseJudgedDate(answer, calendarOverride = null) {
     if (/(?:年\s*[^\n|｜,，]{0,12}?月\s*[^\n|｜,，]{0,8}?日?)/.test(text)) return null;
     let match = text.match(/第?\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日?/);
     if (match) { const value = deps.validMonthDay({ month: +match[1], day: +match[2] }, calendar); if (value) return value; }
-    if (calendar !== deps.defaultCalendar) for (let i = 0; i < calendar.months.length; i++) {
+    if (!isBuiltinCalendar(calendar)) for (let i = 0; i < (calendar?.months?.length ?? 0); i++) {
         const name = String(calendar.months[i].name || '').trim(); if (!name) continue;
         const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const found = text.match(new RegExp(escaped + '\\s*(?:第\\s*)?(初[零〇一二两兩三四五六七八九十廿卅壹贰貳叁參叄肆伍陆陸柒捌玖拾]|[零〇一二两兩三四五六七八九十廿卅壹贰貳叁參叄肆伍陆陸柒捌玖拾]+|\\d{1,2})\\s*日?'));

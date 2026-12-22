@@ -44,9 +44,9 @@ export function extractDayFromTime(timeStr) {
     if (!timeStr || typeof timeStr !== 'string') return null;
     let m;
     // 阿拉伯：YYYY年M月D日
-    if ((m = timeStr.match(/(\d{2,4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})/))) return `${+m[1]}-${+m[2]}-${+m[3]}`;
+    if ((m = timeStr.match(/(\d{2,})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})/))) return `${+m[1]}-${+m[2]}-${+m[3]}`;
     // 阿拉伯：YYYY/M/D、YYYY-M-D、YYYY.M.D
-    if ((m = timeStr.match(/(\d{2,4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})/))) return `${+m[1]}-${+m[2]}-${+m[3]}`;
+    if ((m = timeStr.match(/(\d{2,})[\/\-.](\d{1,2})[\/\-.](\d{1,2})/))) return `${+m[1]}-${+m[2]}-${+m[3]}`;
     // 纪元年名 + 数字月/日：如「天河四十二年/03/19」「大梁三年-12-5」——年是非数字纪元名（前两条数字年
     // 已先行匹配），故只截其后的数字 M/D，年当无（cn- 占位 0）。年后须紧跟标点分隔符，挡掉「去年 3/4」这类。
     if ((m = timeStr.match(/年\s*[\/\-.]\s*(\d{1,2})\s*[\/\-.]\s*(\d{1,2})/))) return `cn-0-${+m[1]}-${+m[2]}`;

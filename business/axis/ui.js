@@ -1,6 +1,7 @@
 import { icon } from '../../utils/icons.js';
 import { calMonthCount, calMonthDays, calYearLen } from './data.js';
 import { renderActionMenu } from '../utils/action-menu.js';
+import { isBuiltinCalendar } from '../calendar/date.js';
 
 function displayMonthName(calendar, month, monthName) {
     const label = monthName?.(calendar, month);
@@ -37,11 +38,7 @@ export function formatCalendarDate({ year = null, eraLabel = '', month, day } = 
 export function formatStoryClockMeta(meta, escape = value => String(value ?? ''), calendar = null, monthName = (_cal, month) => `${month}月`) {
     const m = meta && typeof meta === 'object' ? meta : null;
     if (!m?.valid) {
-        const custom = !!calendar
-            && calendar.kind !== 'gregorian'
-            && calendar.id !== 'default-gregorian'
-            && !!(calendar.kind || calendar.id);
-        if (custom) {
+        if (!isBuiltinCalendar(calendar)) {
             return escape(['日期待确认', m?.weekdayText || '', m?.time || ''].filter(Boolean).join(' '));
         }
         return escape(m?.structured ? [m.dateText || '日期待确认', m.weekdayText || '', m.time || ''].filter(Boolean).join(' ') : m?.raw || '');
@@ -64,8 +61,7 @@ export function formatStoryClockHeadParts({ anchor, anchorWeekday, clockMeta = n
         const timeHtml = clockMeta.time ? `<span class="sp-dash-sum-time">${escapeHtml(clockMeta.time)}</span>` : '';
         return { todayHtml: today(dateText(clockMeta), weekday, tip), timeHtml };
     }
-    const custom = calendar && calendar.kind !== 'gregorian' && calendar.id !== 'default-gregorian';
-    if (custom) return fallback;
+    if (!isBuiltinCalendar(calendar)) return fallback;
     if (clockMeta?.structured) {
         const timeHtml = clockMeta.time ? `<span class="sp-dash-sum-time">${escapeHtml(clockMeta.time)}</span>` : '';
         return { todayHtml: today(clockMeta.dateText || '日期待确认', clockMeta.weekdayText || '', tip), timeHtml };

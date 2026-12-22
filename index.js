@@ -50,7 +50,7 @@ import { escapeHtml, escapeAttr, autoGrowTextarea, cleanText } from './utils/dom
 import { _cnToNumber, _CN_MONTH_ALIAS, extractDayFromTime } from './utils/cn-date.js';
 import { weatherGlyph, maskKey } from './utils/format.js';
 import { getSettings, getWrapperSettings, updateWrapperSettings, parseExcludeParams, parseAdditionalParams, loadCfg, loadUtilityCfg, loadApiPresets, fabEnabled, getLinesInterval, saveLinesInterval, getLinesMode, saveLinesMode } from './runtime/settings.js';
-import { setProcessingPrompt } from './runtime/settings.js';
+import { PLUGIN_ID, setProcessingPrompt } from './runtime/settings.js';
 const apiEditorActions = createApiEditorActions({ getSettings, saveSettings: saveSettingsDebounced, validateAdditional: parseAdditionalParams });
 import { BASE_PROCESSING_PROMPT } from './utils/shared-processing-prompt.js';
 import { QUICK_REPLY_SHORTCUTS, createQuickReplyShortcutSync, registerQuickReplyShortcutCommand } from './runtime/quick-reply-shortcuts.js';
@@ -92,7 +92,6 @@ import {
     almDayOfYear,
     ALM_WEEKDAYS,
     weekdayAdjacentDate,
-    validRealDate,
     almMonthDayFromDoy,
     almEndMonthDay,
     almItemCoversDoy,
@@ -104,6 +103,7 @@ import {
     mergeAlmanac,
     loadCalDesc,
     getCalDescKey,
+    normalizeCalDesc,
     saveCalDesc,
     DEFAULT_CAL,
     calYearLen,
@@ -154,7 +154,7 @@ import { createAxisWidgetActions } from './business/axis/widget.js';
 import { createAxisTransactionController } from './business/axis/transaction.js';
 import { createAxisPromptBuilder } from './business/axis/prompts.js';
 import { createAxisDateContext } from './business/axis/date-context.js';
-import { createPhoneCalendarApi, createPhoneCalendarSource } from './business/axis/phone.js';
+import { createAxisCalendarSource, createPhoneCalendarApi, createPhoneCalendarSource } from './business/axis/phone.js';
 import { buildGenerationMemoryQuery, resolveAlmanacContextText, sanitizeGenerationContextText } from './runtime/generation-context.js';
 import { bindStoryClock, parseStoryClock as parseStoryClockPure, parseJudgedDate as parseJudgedDatePure, latestStoryClock as latestStoryClockPure, storyClockDate as storyClockDatePure, storyWeekdayRef as storyWeekdayRefPure, completeStoryClock as completeStoryClockPure, storyClockNarrativeBody, buildStoryClockPrompt, createStoryClockController, extensionStoryClockState } from './business/axis/story-clock.js';
 import { createWeekdayConsumerContext } from './business/axis/weekday-coordinator.js';
@@ -179,7 +179,7 @@ const TERMINAL_STAGES = TERMINAL_LINE_STAGES;
 // point 域的状态、解析、提示词与渲染由 business/point/* 提供。
 import { pointState } from './business/point/state.js';
 import { parseCalendar, validateGeneratedCalendar, bindPointAdultTickets, parsePointEventRecord, firstPointEventBlock, replacePointEventBlock, buildPointInjectText, numberedPointList, mergePinnedPoints, forceStartDate } from './business/point/parse.js';
-import { isGregorian as isGregorianCalendar } from './business/calendar/date.js';
+import { isBuiltinCalendar } from './business/calendar/date.js';
 import { buildPrompt } from './business/point/prompt.js';
 import { bindPointRender, renderSchedule, scheduleDayCtx, scheduleDayLabel, TYPE_META } from './business/point/render.js';
 import { togglePointPinRaw, deletePointEventRaw, editPointDescription, editPointFields } from './business/point/mutations.js';
@@ -459,6 +459,7 @@ bindStoreViewFallback(() => currentView, () => charViewName);
 
 const chatAnchorRepository = createChatAnchorRepository({
     chatId: () => getContext()?.chatId,
+    calendar: loadCalDesc,
     read: () => readStore(keyDesc('date-anchor', 'user', '')),
     write: value => writeStore(keyDesc('date-anchor', 'user', ''), value),
     writeConfirmed: (value, options) => writeStoreConfirmed(keyDesc('date-anchor', 'user', ''), value, options),
@@ -1060,7 +1061,7 @@ const axisCalendarActions = createAxisCalendarActions({
     linkCell: day => $in(`#sp-almanac-wrap .sp-alm-cell[data-day="${day}"]`).addClass('sp-alm-cell-linked'),
     hasLinked: () => $inAll('#sp-almanac-wrap .sp-alm-item-linked').length > 0,
 });
-const axisPromptBuilder = createAxisPromptBuilder({ loadCalDesc, calMonthCount, calYearLen, isGregorianCalendar, getCalDescInjectText });
+const axisPromptBuilder = createAxisPromptBuilder({ loadCalDesc, calMonthCount, calYearLen, isBuiltinCalendar, getCalDescInjectText });
 const buildAlmanacPrompt = axisPromptBuilder.buildAlmanacPrompt;
 const buildAnniversarySupplementPrompt = axisPromptBuilder.buildAnniversarySupplementPrompt;
 const axisGenerationController = createAxisGenerationController({
@@ -1148,13 +1149,11 @@ function bridgeAbortSignal(externalSignal, internalController) {
 bindStoryClock({
     loadCalendar: loadCalDesc,
     validMonthDay: almValidMonthDay,
-    validRealDate,
-    defaultCalendar: DEFAULT_CAL,
     monthDayFromKey: monthDayFromDayKey,
     extractDay: extractDayFromTime,
     cnToNumber: _cnToNumber,
     monthAlias: _CN_MONTH_ALIAS,
-    explicitWeekdayDate: (text, cal) => weekdayAdjacentDate(text, cal == null || cal === DEFAULT_CAL || cal.kind === 'gregorian' || cal.id === 'default-gregorian'),
+    explicitWeekdayDate: weekdayAdjacentDate,
     context: getContext,
     dayOfYear: almDayOfYear,
     calendarForFloor: calendarForStoryFloor,
@@ -1165,7 +1164,7 @@ const storyClockController = createStoryClockController({
     enabled: () => getSettings().storyClockEnabled !== false,
     settings: getSettings,
     // 与用户可编辑的 v2 时间戳正文分槽：历法每次刷新现读当前聊天，默认公历不额外注入。
-    calendarContext: () => { const cal = loadCalDesc(); return isGregorianCalendar(cal) && !cal.title ? '' : getCalDescInjectText(); },
+    calendarContext: () => { const cal = loadCalDesc(); return isBuiltinCalendar(cal) && !cal.title ? '' : getCalDescInjectText(); },
     peerState: () => extensionStoryClockState({ extensionNames, disabledExtensions: extension_settings.disabledExtensions, extensionSuffix: '/ST-QianQianJie', peerSettings: extension_settings.qianqianjie }),
 });
 const storyClockEnabled = () => getSettings().storyClockEnabled !== false;
@@ -1190,6 +1189,10 @@ globalThis.addEventListener?.(STORY_CLOCK_COORDINATION_EVENT, event => { if (eve
 const latestStoryClock = () => latestStoryClockPure(getContext(), ALM_CHAT_SCAN_LIMIT);
 const storyClockDate = () => storyClockDatePure(getContext(), parseJudgedDatePure, ALM_CHAT_SCAN_LIMIT);
 globalThis.STSevenDaysCal = createPhoneCalendarApi({
+    readAxis: createAxisCalendarSource({
+        context: getContext, settings: () => extension_settings[PLUGIN_ID],
+        normalizeCalendar: normalizeCalDesc, defaultCalendar: DEFAULT_CAL,
+    }),
     read: createPhoneCalendarSource({
         enabled: pluginEnabled, context: getContext, calendar: loadCalDesc,
         items: () => readStore(getAlmanacKey())?.items,
@@ -1214,7 +1217,7 @@ const dateDetectionController = createDateDetectionController({
     completeStoryClock: clock => completeStoryClockPure(clock),
     identity: latestStoryOwnerIdentity,
     getCalibration: () => getStoryCalibration(charStableKey(getContext())),
-    prompt: () => { const cal = loadCalDesc(); return buildDateJudgePromptPure(isGregorianCalendar(cal) && !cal.title ? '' : getCalDescInjectText()); },
+    prompt: () => { const cal = loadCalDesc(); return buildDateJudgePromptPure(isBuiltinCalendar(cal) && !cal.title ? '' : getCalDescInjectText()); },
     callApi: callCustomApi,
     parse: parseJudgedDatePure,
     bridge: bridgeAbortSignal,
@@ -3005,7 +3008,7 @@ inlineFeature?.destroy?.();
 inlineFeature = createInlineFeature({
     getSettings, extensionSettings: extension_settings, getContext, loadAlmanac, almTodayAnchor, loadCalDesc,
     almWeekdayRef, almDayOfYear, almWeekdayFor, ALM_WEEKDAYS, escapeHtml, calMonthName, getDateAnchor,
-    charStableKey, readCacheRaw, getCacheKey, parseCalendar, weatherGlyph, calHasEra, validRealDate,
+    charStableKey, readCacheRaw, getCacheKey, parseCalendar, weatherGlyph, calHasEra,
     formatStoryClockHeadParts, storyClockEnabled, latestStoryClock, readStore,
     getLinesCacheKey, parseLines, linesFeature, snapshot, keyDesc, createWeekdayConsumerContext,
     storyWeekdayRefPure, ALM_CHAT_SCAN_LIMIT, pointInlineRenderer, axisInlineRenderer, $, _buildLedgerBlockHtml,
@@ -3198,7 +3201,7 @@ function schedulePointNeedsSync(target = { view: 'user', charName: '' }, targetD
     const cacheKey = getCacheKey(view, charName);
     if (!cacheKey) return false;
     const raw = readStore(cacheKey)?.raw || '';
-    return pointScheduleNeedsDateSync(raw, targetDate || almTodayAnchor());
+    return pointScheduleNeedsDateSync(raw, targetDate || almTodayAnchor(), loadCalDesc());
 }
 
 // syncPointToToday() —— 自动跟随、时旅及 pending follow-up 共用的控制器 facade；将当前视角点重排到共享「今天」。

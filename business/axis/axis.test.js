@@ -87,6 +87,18 @@ test('轴楼内历史明确历法不回落活态，未知/空事项/关闭保持
     assert.equal(h.liveReads(),0);
 });
 
+test('楼内日期只展示可计算的倒计时', () => {
+    const cal = {kind:'custom',months:[{name:'一月',days:31},{name:'二月',days:28}]};
+    const h = axisInlineHarness(cal,{month:2,day:27});
+    const legacy = {id:'old',name:'旧日纪念',type:'anniversary',month:2,day:29,days:1};
+    h.env.daysUntil = (_month,day) => day <= 28 ? day - 27 : null;
+    assert.equal(h.renderer.buildAlmanacBlock([legacy]),null);
+    const next = {...legacy,id:'next',name:'次日事项',day:28};
+    const result = h.renderer.buildAlmanacBlock([legacy,next]);
+    assert.match(result.itemsHtml,/次日事项[\s\S]*还有1天/u);
+    assert.doesNotMatch(result.itemsHtml,/旧日纪念|Infinity/u);
+});
+
 test('轴楼内44条乱序只显示排序后最近五条，少于五条按真实数量且不改源数据',()=>{
     const cal={kind:'custom',months:[{name:'首月',days:30},{name:'次月',days:30},{name:'末月',days:30}]};
     const h=axisInlineHarness(cal,{month:1,day:10});

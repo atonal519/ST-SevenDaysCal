@@ -13,8 +13,9 @@ import { extractDayFromTime } from '../../utils/cn-date.js';
 import { readStore } from '../../store.js';
 import { parseCalendar } from '../point/parse.js';
 import * as memory from '../../memory.js';
+import { calendarDate, isBuiltinCalendar, ordinalOf } from '../calendar/date.js';
 import {
-    DEFAULT_CAL, loadCalDesc, calYearLen, almDayOfYear, almClampInt, almItemCoversDoy,
+    loadCalDesc, calYearLen, almDayOfYear, almClampInt, almItemCoversDoy,
     almValidMonthDay, almDateFromChat, monthDayFromDayKey,
 } from './data.js';
 import { storyWeekdayRef, latestStoryClock } from './story-clock.js';
@@ -61,11 +62,12 @@ export function almTodayAnchorEvidence({ includePointFallback = true } = {}) {
         }
     } catch { /* 往下走 */ }
     // ③ 点：日程 StartDate（自定义历法不读取现实日期）
-    if (includePointFallback && loadCalDesc() === DEFAULT_CAL) {
+    const calendar = loadCalDesc();
+    if (includePointFallback && isBuiltinCalendar(calendar)) {
         try {
             const saved = readStore(env.getCacheKey());
             if (saved?.raw) {
-                const { startDate } = parseCalendar(saved.raw, loadCalDesc());
+                const { startDate } = parseCalendar(saved.raw, calendar);
                 if (startDate instanceof Date && !isNaN(startDate)) {
                     const md = almValidMonthDay({ month: startDate.getMonth() + 1, day: startDate.getDate() });
                     if (md) return { ...md, year: startDate.getFullYear() };
@@ -87,8 +89,10 @@ export function almTodayAnchor() { return almTodayAnchorEvidence() || { month: 1
 // 从锚点「今天」到下一次 (month, day) 还有几天（按年长环形，不涉年）。
 export function almDaysUntil(month, day, anchor, cal = loadCalDesc()) {
     const total = calYearLen(cal);
-    const a = anchor || almTodayAnchor();
-    return (almDayOfYear(month, day, cal) - almDayOfYear(a.month, a.day, cal) + total) % total;
+    const start = anchor || almTodayAnchor();
+    const from = ordinalOf(calendarDate(null,start.month,start.day), cal);
+    const to = ordinalOf(calendarDate(null,month,day), cal);
+    return from == null || to == null ? null : (to - from + total) % total;
 }
 
 // 完整纪年 ordinal：一次性事项的 year 已知时禁止使用上面的环形月日差。
@@ -118,8 +122,9 @@ export function almWeekdayRef(cal = loadCalDesc()) {
 // 某月日的周几（0..6），纯日序偏移，不涉年。ref 可复用（较重，整轮渲染算一次传进来）。
 export function almWeekdayFor(month, day, ref, cal = loadCalDesc()) {
     const r = ref || almWeekdayRef(cal);
-    if (!r || !Number.isInteger(r.refWd) || !Number.isInteger(r.refDoy)) return null;
-    return ((r.refWd + almDayOfYear(month, day, cal) - r.refDoy) % 7 + 7) % 7;
+    const ordinal = ordinalOf(calendarDate(null,month,day), cal);
+    if (ordinal == null || !r || !Number.isInteger(r.refWd) || !Number.isInteger(r.refDoy)) return null;
+    return ((r.refWd + ordinal - r.refDoy) % 7 + 7) % 7;
 }
 
 // 将至排序：进行中的多日节假日(d=-1)最前，其余按距今升序、月日次之。整轮只算一次锚点复用。
@@ -128,9 +133,10 @@ export function sortAlmanacUpcoming(items, cal = loadCalDesc()) {
     const todayDoy = almDayOfYear(anchor.month, anchor.day, cal);
     return items
         .map(it => {
-            const active = almClampInt(it.days, 1, calYearLen(cal), 1) > 1 && almItemCoversDoy(it, todayDoy, cal);
-            return { it, d: active ? -1 : almDaysUntil(it.month, it.day, anchor, cal) };
+            const d = almDaysUntil(it.month, it.day, anchor, cal);
+            const active = d != null && almClampInt(it.days, 1, calYearLen(cal), 1) > 1 && almItemCoversDoy(it, todayDoy, cal);
+            return { it, d: active ? -1 : d };
         })
-        .sort((a, b) => a.d - b.d || a.it.month - b.it.month || a.it.day - b.it.day)
+        .sort((a, b) => (a.d ?? Infinity) - (b.d ?? Infinity) || a.it.month - b.it.month || a.it.day - b.it.day)
         .map(x => x.it);
 }

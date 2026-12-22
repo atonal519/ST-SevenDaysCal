@@ -2,10 +2,10 @@ import { icon } from '../../utils/icons.js';
 // ─── 点（日程）域 · 渲染层 ────────────────────────────────────────────────────
 // 日期锚、星期与共享注入按钮由 bindPointRender(env) 提供，避免渲染层反向依赖 index.js。
 import { parseCalendar, buildPointInjectText } from './parse.js';
-import { isGregorian } from '../calendar/date.js';
+import { isBuiltinCalendar } from '../calendar/date.js';
 import { buildScheduleDateContext, scheduleDateAtOffset, scheduleWeekdayAtOffset, formatPointDate } from './date-context.js';
 import { axisState } from '../axis/state.js';
-import { ALM_WEEKDAYS, almDayOfYear, loadCalDesc } from '../axis/data.js';
+import { ALM_WEEKDAYS, loadCalDesc } from '../axis/data.js';
 import { escapeHtml, escapeAttr } from '../../utils/dom.js';
 import { weatherChipHtml } from '../../utils/format.js';
 import * as store from '../../store.js';
@@ -26,19 +26,12 @@ export const SP_JUMP_HINT_POINT = `<div class="sp-jump-hint">想新增或调整�
 export function scheduleDayCtx(startDate = null, calendarOverride = null, weekdayRefOverride = undefined) {
     const cal = calendarOverride || loadCalDesc();
     const ref = weekdayRefOverride === undefined ? env.almWeekdayRef(cal) : weekdayRefOverride;   // 历史楼传自身快照锚，避免被最新楼污染
-    if (isGregorian(cal)) return { cal, ref, dateContext: buildScheduleDateContext(cal, startDate, ref) };
-    const anchor = startDate && !(startDate instanceof Date) ? startDate : env.almTodayAnchor();
-    return { cal, ref, anchorDoy: almDayOfYear(anchor.month, anchor.day, cal), dateContext: buildScheduleDateContext(cal, startDate || anchor, ref) };
+    const anchor = startDate ?? (isBuiltinCalendar(cal) ? null : env.almTodayAnchor());
+    return { cal, ref, dateContext: buildScheduleDateContext(cal, anchor, ref) };
 }
 // 点条第 i 天 → {month, day, wd(0..6,周日索引)}。自定义历法从共享今天锚点逐日步进，
 // 令点条与历/今头同源同锚。
-export function scheduleDayLabel(i, startDate, ctx) {
-    if (isGregorian(ctx.cal)) {
-        // 月日按公历步进；星期必须使用故事锚。startDate 的固定年份只用于月日与闰日，不能决定剧情星期。
-        const d = new Date(startDate); d.setDate(d.getDate() + i);
-        const month = d.getMonth() + 1, day = d.getDate();
-        return { month, day, wd: scheduleWeekdayAtOffset(ctx.dateContext, i) ?? env?.almWeekdayFor?.(month, day, ctx.ref, ctx.cal) ?? null };
-    }
+export function scheduleDayLabel(i, _startDate, ctx) {
     const date = scheduleDateAtOffset(ctx.dateContext, i);
     if (!date) return { month: null, day: null, wd: null, unknown: true };
     const { month, day } = date;
