@@ -2624,6 +2624,7 @@ select.sp-input { appearance: none; cursor: pointer; }
 }
 .sp-fab-btn {
     all: initial;
+    -webkit-tap-highlight-color: transparent;
     box-sizing: border-box;
     margin: 0;
     padding: 0;
