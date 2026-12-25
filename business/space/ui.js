@@ -129,7 +129,6 @@ export function createSpaceUi(host = {}) {
             readOnly: messageContext.readOnly === true,
             outlineMissingBaseline: messageContext.outlineMissingBaseline === true,
             pageId: activePage,
-            identity: host.captureIdentity?.() || null,
         });
         return wid;
     };
@@ -362,10 +361,6 @@ export function createSpaceUi(host = {}) {
                     host.toast?.('较早的面草稿仅供查看，请使用最新方案', true);
                     return;
                 }
-            }
-            if (stored.identity && host.isCurrentIdentity?.(stored.identity) === false) {
-                host.toast?.('这张卡片属于之前的聊天，请在当前聊天重新生成', true);
-                return;
             }
             if (stored.missingLineLocator) {
                 host.toast?.('这张卡没有对应的线，请在「间」按线的编号重新生成修改卡', true);

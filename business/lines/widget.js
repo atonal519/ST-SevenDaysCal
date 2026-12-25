@@ -28,6 +28,10 @@ function locateLineWidgetTarget(raw, locator, body = '') {
         const cue = serializeVectorCue(locator.cue);
         if (cue) {
             const matches = model.map((line, index) => ({ line, index })).filter(entry => entry.line.cue === cue);
+            if (matches.length > 1 && locator.name) {
+                const named = matches.filter(({ line }) => line.name === locator.name);
+                if (named.length === 1) return { index: named[0].index };
+            }
             return { index: matches.length === 1 ? matches[0].index : null, reason: matches.length > 1 ? 'line-target-ambiguous' : 'line-target-not-found' };
         }
         const name = String(locator.name || '').trim();
@@ -59,34 +63,4 @@ export function commitLineWidget(raw, body, { editIndex = null, pin = true, loca
     const model = parseLines(raw);
     if (locator && !matchesCapturedLine(model[target.index], locator)) return { ok: false, reason: 'line-target-changed', raw };
     return editLineWidget(raw, target.index, body);
-}
-
-export function replaceLineBlock(raw, index, newBlock) {
-    const source = String(raw || '');
-    const match = source.match(/<storylines_widget[^>]*>([\s\S]*?)<\/storylines_widget>/i);
-    const inner = match ? match[1] : source;
-    const blocks = [];
-    let current = null;
-    for (const line of inner.split('\n')) {
-        if (/^\s*Line\s*:/i.test(line)) { if (current) blocks.push(current); current = [line]; }
-        else if (current) current.push(line);
-    }
-    if (current) blocks.push(current);
-    if (!Number.isInteger(Number(index)) || index < 0 || index >= blocks.length) return null;
-    const oldCueRaw = (blocks[index].find(line => /^\s*Cue\s*:/i.test(line)) || '').replace(/^\s*Cue\s*:\s*/i, '').trim();
-    const oldCue = serializeVectorCue(oldCueRaw);
-    const oldAdult = blocks[index].some(line => /^\s*Adult\s*:\s*true\s*$/i.test(line));
-    let replacement = String(newBlock || '').split('\n');
-    const candidateIndex = replacement.findIndex(line => /^\s*Cue\s*:/i.test(line));
-    if (candidateIndex >= 0) {
-        const candidate = replacement[candidateIndex].replace(/^\s*Cue\s*:\s*/i, '').trim();
-        const valid = serializeVectorCue(candidate);
-        replacement = replacement.filter((_, i) => i !== candidateIndex);
-        if (valid) replacement.push(`Cue: ${valid}`); else if (oldCue) replacement.push(`Cue: ${oldCue}`);
-    } else if (oldCue) replacement.push(`Cue: ${oldCue}`);
-    replacement = replacement.filter(line => !/^\s*Adult\s*:/i.test(line));
-    if (oldAdult) replacement.push('Adult: true');
-    blocks[index] = replacement;
-    const next = blocks.map(block => block.join('\n').replace(/\s+$/, '')).join('\n\n');
-    return match ? source.replace(match[0], `<storylines_widget>\n${next}\n</storylines_widget>`) : `<storylines_widget>\n${next}\n</storylines_widget>`;
 }

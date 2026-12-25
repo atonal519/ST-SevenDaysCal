@@ -2,6 +2,20 @@ import { icon } from './utils/icons.js';
 import { bindOutsideClose } from './ui/panel-window.js';
 const OVERLAY_ID = 'sp-addon-dialog';
 
+export function isComposingKey(event) {
+    const native = event.originalEvent || event;
+    return !!(native.isComposing || native.keyCode === 229 || event.keyCode === 229);
+}
+
+// Shadow DOM 外宿主只能看到宿主元素。隔离编辑键，保留全屏与菜单的 Esc 退出路径。
+export function bindInputKeys(root) {
+    root.addEventListener('keydown', event => {
+        const t = event.target;
+        if (event.key === 'Escape' && !isComposingKey(event)) return;
+        if (t?.tagName === 'INPUT' || t?.tagName === 'TEXTAREA' || t?.tagName === 'SELECT' || t?.isContentEditable) event.stopPropagation();
+    });
+}
+
 function escapeHtml(value) {
     return String(value ?? '')
         .replace(/&/g, '&amp;')
@@ -56,7 +70,7 @@ export function createDialogManager({ $, mount, getRootClass = () => '', subscri
         const disposeOutsideClose = bindOutsideClose({ target: $overlay[0], panel: $overlay.find('.sp-dialog-sheet')[0], close: externalClose });
         activeCancel = externalClose;
         $overlay.on('keydown', event => {
-            if (event.key !== 'Escape') return;
+            if (event.key !== 'Escape' || isComposingKey(event)) return;
             event.preventDefault();
             event.stopPropagation?.();
             externalClose();
@@ -136,8 +150,9 @@ export function createDialogManager({ $, mount, getRootClass = () => '', subscri
             $overlay.find('.sp-dialog-submit').on('click', submit);
             $overlay.find('.sp-dialog-cancel').on('click', session.close);
             $overlay.find('.sp-dialog-input').on('input', () => $overlay.find('.sp-dialog-input-error').empty()).on('keydown', event => {
-                if (event.key === 'Enter') { event.preventDefault(); submit(); }
-                else if (event.key === 'Escape') { event.preventDefault(); session.close(); }
+                if (event.key === 'Enter' && !isComposingKey(event)) { event.preventDefault(); submit(); }
+                else if (isComposingKey(event)) return;
+                if (event.key === 'Escape') { event.preventDefault(); session.close(); }
             });
             setTimeout(() => $overlay.find('.sp-dialog-input').trigger('focus').trigger('select'), 0);
         });
@@ -180,7 +195,7 @@ export function createDialogManager({ $, mount, getRootClass = () => '', subscri
                 content.addEventListener?.('keydown', event => {
                     const target = event.target;
                     const type = String(target?.type ?? target?.getAttribute?.('type') ?? 'text').toLowerCase();
-                    if (String(target?.tagName ?? target?.tag ?? '').toLowerCase() !== 'input' || !['text', 'search', 'url', 'tel', 'email', 'password', 'number', 'date', 'datetime-local', 'month', 'time', 'week'].includes(type) || event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+                    if (String(target?.tagName ?? target?.tag ?? '').toLowerCase() !== 'input' || !['text', 'search', 'url', 'tel', 'email', 'password', 'number', 'date', 'datetime-local', 'month', 'time', 'week'].includes(type) || event.key !== 'Enter' || isComposingKey(event)) return;
                     event.preventDefault(); runSubmit();
                 });
             }
@@ -263,6 +278,7 @@ export function createDialogManager({ $, mount, getRootClass = () => '', subscri
                 syncCustomInput();
             });
             $overlay.find('.sp-dialog-custom-input').on('input', () => $overlay.find('.sp-dialog-input-error').empty()).on('keydown', event => {
+                if (isComposingKey(event)) return;
                 if (event.key === 'Escape') { event.preventDefault(); session.close(); }
             });
             $overlay.find('.sp-dialog-submit').on('click', submit);
@@ -432,7 +448,8 @@ export function createDialogManager({ $, mount, getRootClass = () => '', subscri
             const $overlay = $(`<div id="${OVERLAY_ID}" class="sp-dialog-overlay"><div class="sp-dialog-sheet sp-dialog-editor-sheet" role="dialog" aria-modal="true" aria-labelledby="sp-dialog-title"><div id="sp-dialog-title" class="sp-dialog-head">${escapeHtml(title)}</div>${body ? `<div class="sp-dialog-body">${escapeHtml(body)}</div>` : ''}<textarea class="sp-dialog-custom-input" rows="${normalizeTextareaRows(rows)}" maxlength="${limit}" placeholder="${escapeHtml(placeholder)}">${escapeHtml(initialValue)}</textarea><div class="sp-dialog-input-error" aria-live="polite"></div><div class="sp-dialog-actions"><button class="sp-dialog-button sp-dialog-button-secondary sp-dialog-cancel" type="button">${escapeHtml(cancelText)}</button><button class="sp-dialog-button sp-dialog-button-primary sp-dialog-submit" type="button">${escapeHtml(confirmText)}</button></div></div></div>`);
             const session = mountDialog($overlay, resolve);
             const submit = () => { const value = String($overlay.find('.sp-dialog-custom-input').val() ?? ''); const error = typeof validate === 'function' ? validate(value) : ''; if (typeof error === 'string' && error) { $overlay.find('.sp-dialog-input-error').html(`${icon("alert-triangle")} ${escapeHtml(error)}`); return; } session.finish(value); };
-            $overlay.find('.sp-dialog-submit').on('click', submit); $overlay.find('.sp-dialog-cancel').on('click', session.close); $overlay.find('.sp-dialog-custom-input').on('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); session.close(); } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); } });
+            $overlay.find('.sp-dialog-submit').on('click', submit); $overlay.find('.sp-dialog-cancel').on('click', session.close); $overlay.find('.sp-dialog-custom-input').on('keydown', event => { if (isComposingKey(event)) return;
+                if (event.key === 'Escape') { event.preventDefault(); session.close(); } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); } });
             setTimeout(() => $overlay.find('.sp-dialog-custom-input').trigger('focus'), 0);
         });
     }
@@ -449,7 +466,8 @@ export function createDialogManager({ $, mount, getRootClass = () => '', subscri
             const $overlay = $(`<div id="${OVERLAY_ID}" class="sp-dialog-overlay"><div class="sp-dialog-sheet sp-dialog-editor-sheet" role="dialog" aria-modal="true" aria-labelledby="sp-dialog-title"><div id="sp-dialog-title" class="sp-dialog-head">${escapeHtml(title)}</div>${body ? `<div class="sp-dialog-body">${escapeHtml(body)}</div>` : ''}<div class="sp-dialog-fields sp-dialog-editor-fields">${controls}</div><div class="sp-dialog-input-error" aria-live="polite"></div><div class="sp-dialog-actions"><button class="sp-dialog-button sp-dialog-button-secondary sp-dialog-cancel" type="button">${escapeHtml(cancelText)}</button><button class="sp-dialog-button sp-dialog-button-primary sp-dialog-submit" type="button">${escapeHtml(confirmText)}</button></div></div></div>`);
             const session = mountDialog($overlay, resolve);
             const submit = () => { const result = {}; $overlay.find('[data-dialog-field]').each(function () { result[String($(this).attr('data-dialog-field'))] = String($(this).val() ?? ''); }); const error = typeof validate === 'function' ? validate(result) : ''; if (typeof error === 'string' && error) { $overlay.find('.sp-dialog-input-error').text(error); return; } session.finish(result); };
-            $overlay.find('.sp-dialog-submit').on('click', submit); $overlay.find('.sp-dialog-cancel').on('click', session.close); $overlay.find('[data-dialog-field]').on('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); session.close(); } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); } });
+            $overlay.find('.sp-dialog-submit').on('click', submit); $overlay.find('.sp-dialog-cancel').on('click', session.close); $overlay.find('[data-dialog-field]').on('keydown', event => { if (isComposingKey(event)) return;
+                if (event.key === 'Escape') { event.preventDefault(); session.close(); } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); } });
             setTimeout(() => $overlay.find('[data-dialog-field]').first().trigger('focus'), 0);
         });
     }

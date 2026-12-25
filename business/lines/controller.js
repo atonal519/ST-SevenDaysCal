@@ -27,7 +27,7 @@ export function createLinesGenerationController(env = {}) {
         if (env.isEditing?.()) return { status: 'cancelled', reason: 'editing' };
         const chatId = triggerContext?.chatId ?? env.chatId();
         const chatRevision = triggerContext?.chatRevision ?? owners.currentChatRevision();
-        if (preflightOwner && !owners.isCurrent(preflightOwner, { chatId, chatRevision })) return { status: 'cancelled', reason: 'stale-preflight' };
+        if (preflightOwner && !owners.isCurrent(preflightOwner)) return { status: 'cancelled', reason: 'stale-preflight' };
         const participantIdentity = triggerContext?.participantIdentity || preflightOwner?.participantIdentity || env.participantIdentity?.() || null;
         const contextSnapshot = triggerContext?.contextSnapshot || preflightOwner?.contextSnapshot || env.contextSnapshot?.() || null;
         if (triggerContext?.deadlineAt && Date.now() >= triggerContext.deadlineAt) return { status: 'cancelled', reason: 'expired-trigger' };
@@ -48,8 +48,7 @@ export function createLinesGenerationController(env = {}) {
         let generationCommitted = false;
         let preserveFailureUi = false;
         try {
-            owner = owners.create('lines-generation', { chatId, chatRevision, participantIdentity, intent: swipeCtx?.forceReroll || swipeCtx?.reroll ? 'reroll' : (travelContext ? 'time-travel' : 'advance') });
-            owner.contextSnapshot = contextSnapshot;
+            owner = owners.create('lines-generation', { chatId, chatRevision });
             owner.memoryOperationToken = memoryContext?.memoryOperationToken || preflightOwner?.token || owner.token;
             owner.deadlineAt = preflightOwner?.deadlineAt || triggerContext?.deadlineAt || (Date.now() + (env.timeLimits?.totalMs ?? LINES_TIME_LIMITS.totalMs));
             const preparationDeadlineAt = preflightOwner?.preparationDeadlineAt || triggerContext?.preparationDeadlineAt
@@ -191,7 +190,7 @@ export function createLinesGenerationController(env = {}) {
             if (error?.name === 'AbortError') return { status: 'cancelled' };
             diagnostic.rejected(error, { phase: error?.phase || 'prepare', reasonCode: error?.phase || error?.diagnosticCode || 'lines-generation-failed' });
             const operationTimedOut = error?.name === 'TimeoutError' || error?.code === 'operation-timeout';
-            const stillOwnsAbortedTimeout = operationTimedOut && owners.isOwner(owner, { chatId, chatRevision });
+            const stillOwnsAbortedTimeout = operationTimedOut && owners.isOwner(owner);
             if (owner && !owners.isCurrent(owner) && !stillOwnsAbortedTimeout) return { status: 'cancelled', reason: 'stale-owner' };
             if (error?.diagnosticCode === 'memory-stale') { preserveFailureUi = true; env.memoryFailure?.(error); return { status: 'failed', error }; }
             env.fail?.(error, { silent, owner, reasonCode: error?.reasonCode || error?.diagnosticCode || 'generation-failed' });
@@ -202,7 +201,7 @@ export function createLinesGenerationController(env = {}) {
                 if (preparationTimer !== null) clearTimeout(preparationTimer);
                 parentSignal?.removeEventListener?.('abort', abortFromPreflight);
                 if (abortFromTravel) travelAbort?.removeEventListener('abort', abortFromTravel);
-                if (owner) { env.runtime?.finish(owner.controller); env.cleanup?.(owner, chatId, { preserveFailureUi }); }
+                if (owner) { env.runtime?.finish(owner.controller); env.cleanup?.(owner, { preserveFailureUi }); }
             };
             try {
                 if (generationCommitted) await runGenerationUiEffect(cleanup, { diagnostic, reasonCode: 'lines-cleanup-failed', reportDisplayed: false });

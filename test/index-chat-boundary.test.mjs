@@ -1,9 +1,12 @@
 import test from 'node:test';
+import { createPortableChatActions } from '../ui/portable-chat.js';
+import { buildPortableChatPackage } from '../runtime/portable-chat-data.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createSpaceContext } from '../business/space/context.js';
 import { selectVisibleChatHistory } from '../business/lines/history.js';
 import { getSharedBodyWrappers } from '../utils/shared-body-wrappers.js';
 import { buildGenerationMemoryQuery } from '../runtime/generation-context.js';
@@ -77,7 +80,7 @@ test('Tauri same-chat notification keeps the current page and drafts, while relo
     const sandbox = {
         window: { __TAURITAVERN__: {} }, getContext: () => context, _stListeners: {},
         eventSource: {}, event_types: {}, chatBoundaryEpoch: 0, activeChatBoundaryIdentity: { chatId: 'a' },
-        wardrobeController: null, wardrobeImageController: { cancelAll() {} }, clearMemoryCheckFeedback() {},
+        _abortAllBackground: reason => calls.push(['stop', reason]), wardrobeController: null, wardrobeImageController: { cancelAll() {} }, clearMemoryCheckFeedback() {},
         axisFailureRecency: { clearAll() {} }, pendingDateBootstrap: null, latestFloorBoundaryIdentity() {},
         pointTaskOwners: { currentChatRevision() {}, nextChatRevision() {} }, recordChatBoundary() {},
         linesFeature: { nextChatRevision() {}, onChatChanged() {}, clearAllSwipe() {}, setSheet() {}, dashed: { resetError() {} } },
@@ -120,7 +123,7 @@ test('Tauri same-chat notification keeps the current page and drafts, while relo
     calls.length = 0;
     context = { ...context, chatId: 'b', chatMetadata: { saved: 'other' } };
     await onChatChanged('b');
-    assert.deepEqual(calls, [['space-change', false], ['other', false]]);
+    assert.deepEqual(calls, [['stop', 'chat-changed'], ['space-change', false], ['other', false]]);
     assert.equal(sandbox._lastMainView, 'schedule');
 });
 
@@ -157,35 +160,30 @@ test('Tauri chat-bound dialogs ignore repeated notifications and close on a relo
 });
 
 test('confirmed portable import to an empty normal chat commits through its current storage mode', async () => {
-    const region = productionFunctions('async function importPortableFile(file, identity) {', 'async function exportCurrentChatDiagnosticPackage() {');
-    const calls = { commit: [], migration: 0, route: 0, abort: 0, refreshed: 0 };
-    const sandbox = {
-        PORTABLE_CHAT_MAX_BYTES: 1024,
+    const calls = { commit: [], refreshed: 0 };
+    const built = buildPortableChatPackage({
+        selectedModules: ['lines'],
+        roots: { 'sp-store': { version: 1, data: { 'dashed-user': { items: [{ text: 'test' }] } } } },
+    });
+    assert.ok(built.ok);
+    const { importPortableFile } = createPortableChatActions({
         portableStorageAvailable: () => true,
-        parsePortableChatPackage: () => ({ ok: true, package: { selectedModules: ['lines'], modules: { lines: { entries: {} } } } }),
         customDialog: {
             selectMany: async () => ({ values: ['lines'] }),
-            choose: async () => 'apply',
+            choose: async () => { calls.preview = true; return 'apply'; },
         },
-        currentPortableRoots: () => ({ 'sp-store': null, 'sp-theater': null }),
-        createPortableImportPlan: () => ({ ok: true, existingModules: [] }),
-        portableModuleLabel: () => '线', portableModuleSummary: () => '0 项',
-        abortPortableImportTasks: () => { calls.abort++; },
-        mountPortableImportOverlay: () => ({ close() {}, unknown() { throw new Error('unexpected unknown import state'); } }),
+        currentPortableRoots: () => ({ 'sp-store': calls.preview ? { changed: true } : null, 'sp-theater': null }),
+        mountPortableImportOverlay: () => ({ close() { calls.closed = true; } }),
         commitPortableImport: async value => { calls.commit.push(value); return { ok: true, commitState: 'local-applied' }; },
-        refreshPortableImportedModules: () => { calls.refreshed++; }, showToast() {},
-        storageStatus: () => { calls.route++; throw new Error('import must not probe storage routing'); },
-        migrateCurrentChat: () => { calls.migration++; throw new Error('import must not migrate'); },
-        routeChatStorageToAvailableBackend: () => { calls.route++; throw new Error('import must not route'); },
-    };
-    const importFile = evaluateFunctionRegion(region, 'importPortableFile', sandbox);
-    await importFile({ size: 10, text: async () => '{}' }, { chatId: 'empty-normal-chat' });
+        refreshPortableImportedModules: () => { calls.refreshed++; },
+        showToast() {},
+    });
+    const raw = JSON.stringify(built.package);
+    await importPortableFile({ size: raw.length, text: async () => raw }, { chatId: 'empty-normal-chat' });
+    assert.equal(calls.closed, true);
     assert.equal(calls.commit.length, 1);
     assert.equal(calls.commit[0].identity.chatId, 'empty-normal-chat');
     assert.deepEqual(JSON.parse(JSON.stringify(calls.commit[0].originalRoots)), { 'sp-store': null, 'sp-theater': null });
-    assert.equal(calls.migration, 0);
-    assert.equal(calls.route, 0);
-    assert.equal(calls.abort, 1);
     assert.equal(calls.refreshed, 1);
 });
 
@@ -256,7 +254,7 @@ test('line advance adds in-window player actions and one pending input with the 
     assert.deepEqual(json(dispatch.slice(1, -1)), json(fallback.history));
     assert.equal(memoryReads, 1);
     assert.equal(confirms, 1);
-    assert.deepEqual(Array.from(context({ chat }, 3, { reroll: true }).history, message => message.content), ['', '正文6', '正文7']);
+    assert.deepEqual(Array.from(context({ chat }, 3, { reroll: true }).history, message => message.content), ['正文5', '正文6', '正文7']);
     assert.deepEqual(Array.from(context({ chat }, 0, { includeLinePlayerContext: true }).history), []);
 
     const many = Array.from({ length: 25 }, (_, id) => player(`连续行动${id}`));
@@ -265,9 +263,10 @@ test('line advance adds in-window player actions and one pending input with the 
         ['连续行动22', '连续行动23', '连续行动24', '有效正文', '连续行动24']);
 });
 
-test('discussion recent-floor ids are computed from the exact sanitized visible messages', () => {
-    const region = productionFunctions('function buildRecentChatEntries(ctx, floorCount = 6, perMessageChars = 2500) {', 'function worldInfoMaxContext(ctx) {');
-    const helpers = evaluateFunctionRegion(region, '({ buildRecentChatEntries, getRecentVisibleFloorIds })', {
+test('间按酒馆原楼号引用近期可见正文，记忆排除同一批楼，棱保持原格式', async () => {
+    const region = productionFunctions('function buildRecentChatEntries(ctx, floorCount = 6, perMessageChars = 2500) {', 'const { getAnimaRecallCount,');
+    const readRecent = productionFunctions('        readRecent: ctx =>', '        readCardExtras,');
+    const helpers = evaluateFunctionRegion(region, `({ buildRecentChatEntries, getRecentVisibleFloorIds, buildRecentChatContext, ${readRecent} })`, {
         getSettings: () => ({ keepTags: '', extraTags: '' }),
         getWrapperSettings: () => getSharedBodyWrappers({}),
         selectVisibleChatHistory,
@@ -284,9 +283,19 @@ test('discussion recent-floor ids are computed from the exact sanitized visible 
         { mes: 'system', role: 'system' },
     ];
     const entries = helpers.buildRecentChatEntries({ chat, name2: '角色' }, 4, Infinity);
-    assert.deepEqual(JSON.parse(JSON.stringify(entries.map(entry => entry.mesId))), [3, 4, 6]);
-    assert.deepEqual(JSON.parse(JSON.stringify(helpers.getRecentVisibleFloorIds({ chat, name2: '角色' }, 4))), [3, 4, 6]);
-    assert.deepEqual(JSON.parse(JSON.stringify(entries.map(entry => entry.text))), ['【角色】recent one', '【角色】recent two', '【角色】recent three']);
+    assert.deepEqual(JSON.parse(JSON.stringify(entries.map(entry => entry.mesId))), [0, 3, 4, 6]);
+    assert.deepEqual(JSON.parse(JSON.stringify(helpers.getRecentVisibleFloorIds({ chat, name2: '角色' }, 4))), [0, 3, 4, 6]);
+    assert.deepEqual(JSON.parse(JSON.stringify(entries.map(entry => entry.text))), ['【角色】old AI', '【角色】recent one', '【角色】recent two', '【角色】recent three']);
+
+    const ctx = { chat, name2: '角色' };
+    const space = createSpaceContext({ context: () => ctx, readRecent: helpers.readRecent });
+    const [system] = await space.buildMessages({ userMsg: '你说的是哪一楼？' });
+    assert.deepEqual(system.content.match(/^第\d+楼【角色】.*$/gm), [
+        '第0楼【角色】old AI', '第3楼【角色】recent one', '第4楼【角色】recent two', '第6楼【角色】recent three',
+    ]);
+    assert.equal(await helpers.readRecent({ chat: [] }), '');
+    assert.equal(await helpers.buildRecentChatContext(ctx, 3),
+        '【最近对话】以下是主聊天中最近几层对话原文，供理解当前剧情走向。\n\n【角色】recent one\n\n【角色】recent two\n\n【角色】recent three');
 });
 
 test('built-in memory receives exclusion ids while alternate source options stay unchanged', async () => {

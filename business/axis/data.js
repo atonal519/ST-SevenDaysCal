@@ -2,6 +2,7 @@
 import { keyDesc, readStore, writeStore, writeStoreConfirmed } from '../../store.js';
 import { getSettings } from '../../runtime/settings.js';
 import { saveSettingsDebounced } from '../../../../../../script.js';
+import { parseStoryClock } from './story-clock.js';
 import { extractDayFromTime } from '../../utils/cn-date.js';
 import { getContext } from '../../../../../extensions.js';
 import { validateCalendarDescriptor as validateFormalCalendarDescriptor } from '../calendar/validator.js';
@@ -73,7 +74,7 @@ function monthDayFromDayKey(key, cal = loadCalDesc()) {
     if ((m = String(key).match(/^(\d+)-(\d+)-(\d+)$/)) || (m = String(key).match(/^cn-(\d+)-(\d+)-(\d+)$/))) {
         const md = almValidMonthDay({ month: +m[2], day: +m[3] }, cal);   // 严格按当前历校验；越界=不可信来源，返回 null 让链继续
         if (!md) return null;
-        const year = normalizeStoryYear(m[1], cal);
+        const year = normalizeStoryYear(m[1]);
         return year == null ? null : { ...md, year };
     }
     return null;
@@ -85,7 +86,7 @@ function almValidMonthDay(md, cal = loadCalDesc()) {
     if (!Number.isFinite(mo) || !Number.isFinite(da)) return null;
     if (mo < 1 || mo > calMonthCount(cal)) return null;
     if (da < 1 || da > calMonthDays(cal, mo)) return null;
-    return { month: mo, day: da };
+    return { month: mo, day: da, ...(Number.isInteger(md.year) ? { year: md.year } : {}), ...(md.eraLabel ? { eraLabel: md.eraLabel } : {}) };
 }
 
 const ALM_CHAT_SCAN_LIMIT = 40;
@@ -129,7 +130,7 @@ function weekdayAdjacentDate(text, calendar = loadCalDesc()) {
     const wd = m[6] != null
         ? { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 0, 天: 0 }[m[6]]
         : ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'].indexOf(m[7].toLowerCase());
-    if (year != null && normalizeStoryYear(year, calendar) == null) return null;
+    if (year != null && normalizeStoryYear(year) == null) return null;
     return almValidMonthDay({ month, day }, calendar) ? { year, month, day, wd } : null;
 }
 
@@ -420,6 +421,13 @@ function almDateFromChat(explicitWeekdayOnly = false, cal = loadCalDesc()) {
             const md = almValidMonthDay({ month: pair.month, day: pair.day }, cal);
             if (!md) continue;
             return { month: md.month, day: md.day, ...(pair.year != null ? { year: pair.year } : {}), wd: pair.wd };
+        }
+        // 跨日的一楼以楼末为准，旧正文没有成对时间戳时再找普通日期。
+        if (raw.includes('<!--')) {
+            const clock = parseStoryClock(raw, cal);
+            if (clock.ordered && !clock.duplicate && clock.endMeta?.date) {
+                return { ...clock.endMeta.date, wd: clock.endMeta.weekdayIndex };
+            }
         }
         const key = extractDayFromTime(raw);
         const md  = monthDayFromDayKey(key, cal);

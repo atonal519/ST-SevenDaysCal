@@ -60,3 +60,35 @@ test('legacy plain diagnostics without floors remain readable and are not newly 
     };
     assert.throws(() => decodeStoreEntry('diagnostics-v1', malformedPacked), /损坏/);
 });
+
+test('六模块往返保留合法空线、旧稿、完整纪年与星期，导入间的卡片不沿用源聊天编辑依据', async () => {
+    const { buildPortableChatPackage, parsePortableChatPackage, createPortableImportPlan } = await import('./portable-chat-data.js');
+    const selectedModules = ['points', 'lines', 'outline', 'space', 'calendar', 'theater'];
+    const data = {
+        'schedule-user': { raw: '<calendar_widget>\nDay: 1\nEvent: main|见面|在门口见面|午后\n</calendar_widget>' },
+        'char-pins': ['甲'],
+        'lines-user': { raw: '<storylines_widget>\n</storylines_widget>', history: [] },
+        'dashed-user': { recent: ['旧冷知识'] },
+        'outline-user': { raw: '<outline_widget>\nBeat: 今晚|调查|推进|主线|获得线索\nScene: 发现了信\n</outline_widget>' },
+        'space-chat-user': { version: 1, pages: ['1', '2'], messages: [
+            { role: 'assistant', pageId: '2', content: '旧方案', lineLocator: { name: '源聊天' } },
+        ] },
+        'date-anchor-user': { schemaVersion: 1, state: 'set', chatId: 'A', anchor: {
+            month: 1, day: 3, year: 0, eraLabel: '初元', chatId: 'A', calibration: { floor: 7, weekday: 4, swipe: '2' },
+        } },
+    };
+    const roots = { 'sp-store': { version: 1, data }, 'sp-theater': { version: 1, saved: [{ raw: '旧作品' }] } };
+    const built = buildPortableChatPackage({ roots, selectedModules });
+    const parsed = parsePortableChatPackage(JSON.stringify(built.package));
+    assert.equal(parsed.ok, true, parsed.message);
+    const plan = createPortableImportPlan({ portablePackage: parsed.package, selectedModules, targetChatId: 'B' });
+    const result = plan.replacementRoots['sp-store'].data;
+    assert.deepEqual(result['lines-user'], data['lines-user']);
+    assert.equal(result['space-chat-user'].messages[0].portableReadonly, true);
+    assert.equal(result['space-chat-user'].messages[0].lineLocator, undefined);
+    assert.deepEqual(result['date-anchor-user'].anchor, {
+        month: 1, day: 3, year: 0, eraLabel: '初元', chatId: 'B', calibration: { weekday: 4 },
+    });
+    assert.equal(plan.replacementRoots['sp-theater'].saved[0].id, parsed.package.modules.theater.saved[0].id);
+    assert.equal(data['date-anchor-user'].anchor.chatId, 'A');
+});

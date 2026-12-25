@@ -6,7 +6,3 @@ export function createSpaceIdentity({ chatId = '', chatRevision = 0, historyKey 
         historyKey: id ? Object.freeze({ ...(historyKey || {}), kind: 'space-chat', view: 'user', charName: '', chatId: id }) : null,
     });
 }
-
-export function sameSpaceIdentity(left, right) {
-    return !!left && !!right;
-}

@@ -104,8 +104,8 @@ export function createDatabaseMemoryAccess({
                 target,
                 getWorldbook: reader,
                 selectSlices,
-                query: buildQuery?.(opts.query) ?? opts.query ?? '',
-                limit: getLimit?.() ?? 20,
+                query: opts.full ? '' : buildQuery?.(opts.query, opts) ?? opts.query ?? '',
+                limit: opts.full ? Infinity : getLimit?.() ?? 20,
             });
         } catch (error) {
             return resultFor('processing-failed', target, {}, { error });

@@ -1,6 +1,6 @@
 export function createTheaterStoryContext({ getContext, buildWorldInfoContext, readCardExtras, buildRecentContext, getRecentMesIds, getMemText, owners } = {}) {
     return async function build(owner = null) {
-        const ctx = getContext(); const chatId = ctx.chatId; const revision = owners?.currentChatRevision?.() ?? 0;
+        const ctx = getContext();
         const userName = ctx.name1 || '用户'; const charName = ctx.name2 || '角色'; const char = ctx.characters?.[ctx.characterId] ?? {}; const cardData = char.data || {};
         const substitute = typeof ctx.substituteParams === 'function' ? value => ctx.substituteParams(value) : value => value;
         const cardDescription = String(substitute(char.description ?? cardData.description ?? '') || '').trim();
@@ -17,11 +17,11 @@ export function createTheaterStoryContext({ getContext, buildWorldInfoContext, r
         const recentContext = await recentPromise;
         let wiContext = '';
         try { wiContext = await worldInfoPromise; } catch { wiContext = ''; }
-        if (owner && !owners.isValid(owner, { chatId, chatRevision: revision })) throw Object.assign(new Error('theater-story-stale'), { name: 'AbortError' });
+        if (owner && !owners.isValid(owner)) throw Object.assign(new Error('theater-story-stale'), { name: 'AbortError' });
         const memoryResult = await memoryPromise;
         if ('error' in memoryResult) throw memoryResult.error;
         const memText = memoryResult.value;
-        if (owner && !owners.isValid(owner, { chatId, chatRevision: revision })) throw Object.assign(new Error('theater-story-stale'), { name: 'AbortError' });
+        if (owner && !owners.isValid(owner)) throw Object.assign(new Error('theater-story-stale'), { name: 'AbortError' });
         return { userName, charName, sysBlocks: [personaDesc ? `【${userName} 的人物设定】\n${personaDesc}` : '', cardDescription ? `【${charName} 的背景资料】\n${cardDescription}` : '', cardPersonality ? `【性格】${cardPersonality}` : '', cardScenario ? `【场景】${cardScenario}` : '', authorNote ? `【作者注释（当前聊天）】\n${authorNote}` : '', recentContext, wiContext, memText ? `【故事记忆库】以下是当前选择的剧情记忆材料；内置记忆会分别标注已验证摘要与尚未摘要的近期正文，作为既有背景，请按标签理解并保持连贯：\n\n${memText}` : ''].filter(Boolean) };
     };
 }

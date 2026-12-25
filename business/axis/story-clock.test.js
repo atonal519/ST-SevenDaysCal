@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { bindStoryClock, parseStoryClock, parseJudgedDate, completeStoryClock, storyClockNarrativeBody } from './story-clock.js';
-import { _cnToNumber } from '../../utils/cn-date.js';
-import { daysInMonth } from '../calendar/date.js';
+import { _cnToNumber, extractDayFromTime } from '../../utils/cn-date.js';
+import { formatTravelDate } from '../../time-travel.js';
+import { daysInMonth, ordinalOf } from '../calendar/date.js';
 
 const gregorian = { kind: 'gregorian', months: [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31].map(days => ({ days })) };
 const named = { kind: 'custom', months: [{ name: '始月', days: 30 }, { name: '霜月', days: 30 }] };
@@ -25,7 +26,7 @@ test('structured dates use one era and numeral grammar independent of label leng
     for (const date of ['太初历二〇二六年4月初八', '太初历二零二六年四月8日', '太初历贰零贰陆年肆月捌日', '太初历2〇二６年四月初八']) assert.deepEqual(parseStoryClock(marker(date)).startMeta.date, { month: 4, day: 8, year: 2026, eraLabel: '太初历' }, date);
 });
 
-test('formal month names win over numeric aliases and calendar year semantics remain distinct', () => {
+test('formal month names win over numeric aliases and month lengths remain calendar-specific', () => {
     const calendar = { kind: 'custom', months: [{ name: '四月', days: 20 }, { name: '月影之月', days: 35 }] };
     assert.deepEqual(parseStoryClock(marker('太初历三千四百一十二年四月初八'), calendar).startMeta.date, { month: 1, day: 8, year: 3412, eraLabel: '太初历' });
     assert.deepEqual(parseStoryClock(marker('太初历3412年月影之月三十五日'), calendar).startMeta.date, { month: 2, day: 35, year: 3412, eraLabel: '太初历' });
@@ -33,8 +34,8 @@ test('formal month names win over numeric aliases and calendar year semantics re
     assert.equal(parseStoryClock(marker('公历标记2025年2月29日'), { ...gregorian, title: '公历标记' }).startMeta.date, null);
     assert.equal(parseStoryClock(marker('纪元标记2025年2月29日'), { ...gregorian, era: '纪元标记' }).startMeta.date, null);
     assert.deepEqual(parseStoryClock(marker('743-11-30')).startMeta.date, { month: 11, day: 30, year: 743 });
-    assert.equal(parseStoryClock(marker('10000-11-30')).startMeta.date, null);
-    for (const date of ['太初历10000年4月8日', '太初历十千年4月8日', '太初历三千四百一十二年13月8日', '太初历三千四百一十二年4月31日']) assert.equal(parseStoryClock(marker(date)).startMeta.date, null, date);
+    assert.equal(parseStoryClock(marker('10000-11-30')).startMeta.year, 10000);
+    for (const date of ['太初历100000年4月8日', '太初历十千年4月8日', '太初历三千四百一十二年13月8日', '太初历三千四百一十二年4月31日']) assert.equal(parseStoryClock(marker(date)).startMeta.date, null, date);
 });
 
 test('five-digit custom years keep both clock boundaries and validate the configured month length', () => {
@@ -51,7 +52,47 @@ test('five-digit custom years keep both clock boundaries and validate the config
     assert.equal(parseStoryClock(marker('王国历12345年霜月50日'), calendar).startMeta.day, 50);
     assert.equal(parseStoryClock(marker('王国历12345年霜月51日'), calendar).startMeta.date, null);
     assert.equal(parseStoryClock(marker('王国历12345年雾月15日'), calendar).startMeta.date, null);
-    assert.equal(parseStoryClock(marker('王国历12345年2月15日'), gregorian).startMeta.date, null);
+    assert.deepEqual(parseStoryClock(marker('王国历12345年2月15日'), gregorian).startMeta.date, expected);
+});
+
+test('万位纪年统一用于时间戳、日期判断和旧正文日期，保留年月日边界', async () => {
+    const { storyWeekdayRef } = await import('./story-clock.js');
+    bindStoryClock({ dayOfYear: (month, day) => ordinalOf({ month, day }, gregorian) });
+    const expected = { year: 31200, eraLabel: '重光', month: 3, day: 29 };
+    for (const date of ['重光三万一千二百年三月二十九日', '重光參萬壹仟貳佰年叁月廿九日', '重光３１２００年３月２９日', '重光三一二〇〇年3月29日']) {
+        const raw = '<!-- SDC-start | date=' + date + ' | weekday=周三 | time=11:35 -->正文'
+            + '<!-- SDC-end | date=' + date + ' | weekday=周三 | time=17:25 -->';
+        const clock = parseStoryClock(raw);
+        assert.equal(completeStoryClock(clock), true, date);
+        assert.deepEqual(clock.startMeta.date, expected);
+        assert.deepEqual(clock.endMeta.date, expected);
+        assert.equal(clock.endMeta.time, '17:25');
+        assert.equal(storyWeekdayRef({ chat: [{ mes: raw }] }, gregorian)?.refWd, 3);
+        assert.deepEqual(parseJudgedDate(date), expected);
+    }
+    assert.equal(extractDayFromTime('重光三万一千二百年三月二十九日 周三'), 'cn-31200-3-29');
+    assert.deepEqual(parseJudgedDate('31200-03-29'), { year: 31200, month: 3, day: 29 });
+    assert.equal(parseStoryClock(marker('新纪元兩萬零七年霜月初九'), named).startMeta.year, 20007);
+    for (const [year, expectedYear] of [['一万', 10000], ['壹萬零壹拾', 10010], ['四万零三百零六', 40306], ['九万九千九百九十九', 99999]]) {
+        assert.equal(parseStoryClock(marker('纪元' + year + '年12月31日')).startMeta.year, expectedYear);
+    }
+    for (const date of ['重光三万年2月29日', '重光十万年3月1日', '重光三万万年3月1日', '重光十千年3月1日']) {
+        assert.equal(parseStoryClock(marker(date)).startMeta.date, null, date);
+    }
+});
+
+test('旧正文日期与紧接的时辰分开，单位后的阿拉伯数字取完整尾数', () => {
+    for (const [text, day] of [['初二三更', 2], ['初八三更', 8], ['初十9时', 10], ['十六12:00', 16]]) {
+        assert.equal(extractDayFromTime('永熙二十六年冬月' + text), 'cn-26-11-' + day);
+    }
+    for (const year of ['二千零24', '2千24']) {
+        const date = '天历' + year + '年3月29日';
+        assert.equal(parseStoryClock(marker(date)).startMeta.year, 2024);
+        assert.equal(extractDayFromTime(date), 'cn-2024-3-29');
+    }
+    for (const text of ['零万', '零十', '三万零百', '一万10000']) assert.equal(_cnToNumber(text), null, text);
+    const compact = parseStoryClock('<!-- SDC-end 重光三万一千二百年三月二十九日 周三 17:25 -->');
+    assert.equal(compact.endMeta.dateText, '重光三万一千二百年三月二十九日');
 });
 
 test('year zero uses the shared numeral grammar and preserves calendar and legacy era boundaries', () => {
@@ -74,7 +115,7 @@ test('year zero uses the shared numeral grammar and preserves calendar and legac
     }
     assert.deepEqual(parseJudgedDate('王国历零年2月28日', titled), { month: 2, day: 28, year: 0, eraLabel: '王国历' });
     assert.equal(parseJudgedDate('太初历0年2月28日'), null, '旧长纪年仍要求登记或括号');
-    for (const date of ['0000-02-30', '-0001-01-01', '10000-01-01']) assert.equal(parseStoryClock(marker(date)).startMeta.date, null, date);
+    for (const date of ['0000-02-30', '-0001-01-01', '100000-01-01']) assert.equal(parseStoryClock(marker(date)).startMeta.date, null, date);
 });
 
 test('legacy compact clocks share validated dates without broadening free text era recognition', () => {
@@ -88,7 +129,7 @@ test('legacy compact clocks share validated dates without broadening free text e
     assert.deepEqual(parseJudgedDate('天历三千四百一十二年四月初八'), { month: 4, day: 8, year: 3412, eraLabel: '天历' });
     assert.deepEqual(parseJudgedDate('【太初历】三千四百一十二年四月初八'), { month: 4, day: 8, year: 3412, eraLabel: '太初历' });
     assert.equal(parseJudgedDate('太初历三千四百一十二年四月初八'), null, '旧自由文本仍需已登记或明确括号的长纪年');
-    for (const date of ['太初历3412年 四月初八', '太初历10000年 四月初八', '10000年 四月初八', '天历10000年 四月初八']) {
+    for (const date of ['太初历3412年 四月初八', '太初历10000年 四月初八', '100000年 四月初八', '天历100000年 四月初八']) {
         assert.equal(parseStoryClock(`<!-- SDC-start ${date} 周六 09:00 -->`).startMeta.date, null, date);
         assert.equal(parseJudgedDate(date), null, date);
     }
@@ -151,7 +192,7 @@ test('Chinese years also work with allowlisted formal month names', () => {
 });
 
 test('recognized Chinese years preserve date bounds and the complete-clock contract', () => {
-    for (const date of ['十千年11月30日', '10000年11月30日', '天历十千年11月30日', '天历七百四十三年13月1日', '天历七百四十三年11月31日', '七百四十三年2月29日']) {
+    for (const date of ['十千年11月30日', '100000年11月30日', '天历十千年11月30日', '天历七百四十三年13月1日', '天历七百四十三年11月31日', '七百四十三年2月29日']) {
         assert.equal(parseStoryClock(marker(date)).startMeta.date, null, date);
     }
     assert.equal(parseStoryClock(marker('天历七百四十三年雾月1日'), named).startMeta.date, null);
@@ -277,4 +318,17 @@ test('an earlier orphan namespace does not hide a closed partial clock', () => {
     assert.equal(completeStoryClock(clock), false);
     assert.deepEqual(clock.endMeta.date, { year: 2026, month: 11, day: 16 });
     assert.equal(clock.endMeta.weekdayIndex, 3);
+});
+
+test('同名数字月不退回按序号猜测，明示第几月可带年份', () => {
+    const custom = { kind: 'custom', months: [{ name: '1月', days: 20 }, { name: '1月', days: 30 }] };
+    for (const month of [1, 2]) {
+        const date = { year: 2024, month, day: 15 };
+        assert.deepEqual(parseJudgedDate(formatTravelDate(date, custom), custom), date);
+    }
+    const named = { kind: 'custom', months: [{ name: '霜月', days: 20 }, { name: '霜月', days: 30 }] };
+    assert.deepEqual(parseJudgedDate('当前剧情日期：霜月25日', named), { month: 2, day: 25 });
+    assert.equal(parseJudgedDate('1月15日', custom), null);
+    assert.deepEqual(parseJudgedDate('1月25日', custom), { month: 2, day: 25 });
+    assert.deepEqual(parseJudgedDate('2024年第2月15日', custom), { year: 2024, month: 2, day: 15 });
 });

@@ -1,10 +1,8 @@
-// API modal mutations stay within the existing shared settings and content snapshot.
+import { apiProfile, mainApiKeys, resolveApiProfile } from './api-profile.js';
+
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const fields = ['url', 'key', 'model', 'excludeParams', 'spAdditionalParams', 'timeoutSec', 'stream'];
-const flatKeys = { url: 'apiUrl', key: 'apiKey', model: 'apiModel', excludeParams: 'apiExcludeParams', spAdditionalParams: 'apiAdditionalParams', timeoutSec: 'apiTimeoutSec', stream: 'apiStream' };
-const profile = value => ({ url: value?.url || '', key: value?.key || '', model: value?.model || '', excludeParams: Array.isArray(value?.excludeParams) ? [...value.excludeParams] : [], spAdditionalParams: value?.spAdditionalParams || '', timeoutSec: Number.isInteger(Number(value?.timeoutSec)) && Number(value.timeoutSec) >= 5 && Number(value.timeoutSec) <= 600 ? Number(value.timeoutSec) : 180, stream: value?.stream === true });
-const currentProfile = settings => profile(Object.fromEntries(fields.map(field => [field, settings[flatKeys[field]]])));
+
 function rollbackList(before, applied, latest) {
   let list = [...latest];
   for (const id of new Set([...before, ...applied].filter(object).map(p => p.id).filter(Boolean))) {
@@ -24,7 +22,10 @@ function rollbackList(before, applied, latest) {
   return list;
 }
 export function createApiEditorActions({ getSettings, saveSettings, validateAdditional, createId = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6) }) {
-  const raw = () => Array.isArray(getSettings().apiPresets) ? getSettings().apiPresets : [];
+  const raw = () => {
+    const { apiPresets } = getSettings();
+    return Array.isArray(apiPresets) ? apiPresets : [];
+  };
   const find = id => raw().find(p => object(p) && p.id === id);
   const requirePreset = id => { const value = find(id); if (!value) throw new Error('这条共享预设已不存在，请重新选择。'); return value; };
   async function commit(patch) {
@@ -41,12 +42,12 @@ export function createApiEditorActions({ getSettings, saveSettings, validateAddi
     }
   }
   function read(target) {
-    if (target.presetId) {
-      const preset = requirePreset(target.presetId);
-      return target.kind === 'content' && getSettings().apiPresetActiveId === target.presetId ? currentProfile(getSettings()) : profile(preset);
+    if (target.presetId) return apiProfile(requirePreset(target.presetId));
+    const current = resolveApiProfile(getSettings());
+    if (current.target.kind !== target.kind || current.target.activeId !== (target.activeId || '')) {
+      throw new Error('内容 API 已切换，请重新打开编辑。');
     }
-    if (target.kind !== 'content' || (getSettings().apiPresetActiveId || '') !== (target.activeId || '')) throw new Error('内容 API 已切换，请重新打开编辑。');
-    return currentProfile(getSettings());
+    return current.profile;
   }
   function checked(value) {
     const result = { ...value, url: String(value.url || '').trim().replace(/\/$/, ''), key: String(value.key || '').trim(), model: String(value.model || '').trim(), spAdditionalParams: String(value.spAdditionalParams || '').trim() };
@@ -56,38 +57,32 @@ export function createApiEditorActions({ getSettings, saveSettings, validateAddi
   }
   return {
     list: () => raw().filter(p => object(p) && p.id),
-    capture(role) {
-      const s = getSettings(), id = role === 'utility' ? s.utilityPresetId : role === 'theater' ? s.theaterPresetId : '';
-      const selected = id && find(id);
-      if (selected?.url && selected?.key) return { target: { kind: 'preset', presetId: id }, profile: profile(selected), name: selected.name || '未命名' };
-      const active = s.apiPresetActiveId && find(s.apiPresetActiveId);
-      return { target: { kind: 'content', presetId: active?.id || '', activeId: s.apiPresetActiveId || '' }, profile: currentProfile(s), name: active?.name || '主配置' };
-    },
+    capture: role => resolveApiProfile(getSettings(), role),
     read,
     async select(role, id) {
-      if (id) requirePreset(id);
-      if (role === 'content') {
-        const patch = { apiPresetActiveId: id || '' };
-        if (id) { const cfg = profile(requirePreset(id)); validateAdditional(cfg.spAdditionalParams); for (const field of fields) patch[flatKeys[field]] = cfg[field]; }
-        await commit(patch);
-      } else await commit({ [role === 'utility' ? 'utilityPresetId' : 'theaterPresetId']: id || '' });
+      const selected = id && requirePreset(id);
+      if (role === 'content' && selected) validateAdditional(selected.spAdditionalParams || '');
+      const key = role === 'content' ? 'apiPresetActiveId' : role === 'utility' ? 'utilityPresetId' : 'theaterPresetId';
+      await commit({ [key]: id || '' });
     },
     async save(target, patch, name) {
-      const cfg = checked({ ...read(target), ...patch, key: String(patch.key || '').trim() || read(target).key });
-      const updates = {}, s = getSettings();
+      const current = read(target);
+      const cfg = checked({ ...current, ...patch, key: String(patch.key || '').trim() || current.key });
+      const updates = {};
       if (target.presetId) {
         const label = String(name === undefined ? requirePreset(target.presetId).name || '未命名' : name).trim(); if (!label) throw new Error('请输入预设名称。');
         updates.apiPresets = raw().map(item => {
           if (!object(item) || item.id !== target.presetId) return item;
           const result = { ...item, ...cfg, name: label }; if (!cfg.spAdditionalParams) delete result.spAdditionalParams; return result;
         });
+      } else {
+        for (const [field, key] of Object.entries(mainApiKeys)) updates[key] = cfg[field];
       }
-      if (target.kind === 'content' && (s.apiPresetActiveId || '') === (target.activeId || '')) for (const field of fields) updates[flatKeys[field]] = cfg[field];
       await commit(updates);
     },
     async create(name, input, baseTarget) {
       const label = String(name || '').trim(); if (!label) throw new Error('请输入预设名称。');
-      const base = baseTarget ? read(baseTarget) : profile({}), cfg = checked({ ...base, ...input, key: String(input.key || '').trim() || base.key });
+      const base = baseTarget ? read(baseTarget) : apiProfile({}), cfg = checked({ ...base, ...input, key: String(input.key || '').trim() || base.key });
       const original = baseTarget?.presetId ? requirePreset(baseTarget.presetId) : {}, id = createId();
       const created = { ...original, ...cfg, id, name: label }; if (!cfg.spAdditionalParams) delete created.spAdditionalParams;
       await commit({ apiPresets: [...raw(), created] }); return id;

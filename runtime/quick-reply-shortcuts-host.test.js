@@ -18,6 +18,8 @@ test('native QuickReplySet.executeWithOptions dispatches the registered shortcut
     const fixture = pathToFileURL(path.join(dir, 'fixture.mjs')).href;
     await fs.writeFile(path.join(dir, 'fixture.mjs'), `
 export function getRequestHeaders() { return {}; }
+export async function flushPendingSettingsSave() {}
+export function reconcileServerSettingsDelta() {}
 export function substituteParams(value) { return String(value ?? ''); }
 export const Popup = {}; export const POPUP_RESULT = {}; export const POPUP_TYPE = {};
 export class SlashCommandScope {}
@@ -65,7 +67,11 @@ if (globalThis.__hostSlashExecutions.length !== 1 || globalThis.__hostSlashExecu
 const persistenceCalls = [];
 globalThis.fetch = async (url, options) => { persistenceCalls.push({ url, body: JSON.parse(options.body) }); return { ok: true }; };
 const storedSet = QuickReplySet.from({ name: QUICK_REPLY_SHORTCUT_SET, disableSend: true, idIndex: 3 });
-storedSet.qrList = [{ label: '点', message: quickReplyShortcutMessage('point'), automationId: '' }];
+storedSet.qrList = [{
+    label: '点', message: quickReplyShortcutMessage('point'), automationId: '',
+    toJSON() { return { label: this.label, message: this.message, automationId: this.automationId }; },
+    unrender() {}, unrenderSettings() {},
+}];
 QuickReplySet.list = [storedSet];
 const api = {
   settings: { config: { hasSet: candidate => candidate === storedSet } },

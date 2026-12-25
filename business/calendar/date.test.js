@@ -70,3 +70,21 @@ test('axis day keys retain zero in numeric and Chinese keys through the real dat
         assert.equal(monthDayFromDayKey('cn-0-2-30'), null);
     } finally { hooks.deregister(); }
 });
+
+test('月表已经足以推算已知年跨年日期，无需星期纪元', () => {
+    const cal = { kind: 'custom', months: [{ name: '初', days: 30 }, { name: '末', days: 20 }] };
+    assert.deepEqual(addCalendarDays({ year: 12345, month: 2, day: 20 }, 1, cal), { year: 12346, month: 1, day: 1 });
+});
+
+test('剧情年跨越万位时，内置平年的日期、星期和相隔天数一致', () => {
+    for (const year of [9999, 31200, 99998]) {
+        const end = { year, month: 12, day: 31 };
+        const next = { year: year + 1, month: 1, day: 1 };
+        assert.deepEqual(addCalendarDays(end, 1), next);
+        assert.deepEqual(addCalendarDays(next, -1), end);
+        assert.equal(daysBetweenCalendarDates(end, next), 1);
+        assert.equal(weekdayFor(next, null, { epochYear: year, ordinal: 365, weekday: 3 }), 4);
+        assert.deepEqual(parseCalendarDate(formatCalendarDate(next)), next);
+    }
+    assert.equal(addCalendarDays({ year: 99999, month: 12, day: 31 }, 1), null);
+});

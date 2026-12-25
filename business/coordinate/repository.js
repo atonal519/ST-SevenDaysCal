@@ -1,15 +1,6 @@
 import { INDEX_NAME, emptyIndex, normalizeIndex, fileNameOf, toMeta, formatBytes, SIZE_WARN_BYTES, SPACE_NOTE_KIND, createSpaceNote } from './schema.js';
 import { uploadJson, readJson, deleteJson, createCoordinateHostPorts } from '../../runtime/coordinate-host-ports.js';
 
-function strHash(input) {
-    const s = String(input ?? '');
-    let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
-    for (let i = 0; i < s.length; i++) { const ch = s.charCodeAt(i); h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677); }
-    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-    return 4294967296 * (2097151 & h2) + (h1 >>> 0);
-}
-
 export function createCoordinateRepository({ ports = createCoordinateHostPorts(), warnBytes = SIZE_WARN_BYTES } = {}) {
     let cache = null;
     let readPromise = null;
@@ -37,7 +28,19 @@ export function createCoordinateRepository({ ports = createCoordinateHostPorts()
         cache = next;
     };
     const partialError = (error, detail) => Object.assign(error instanceof Error ? error : new Error(String(error || 'coordinate mutation failed')), detail);
-    const serial = task => { const next = mutation.then(task, task); mutation = next.catch(() => {}); return next; };
+    // 同源页面共享文件索引。每次修改先取当前版本，避免旧窗口把后来添加的收藏覆盖掉。
+    const serial = task => {
+        const update = async () => {
+            if (readPromise) await readPromise;
+            await readIndex(true);
+            return task();
+        };
+        const run = () => globalThis.navigator?.locks?.request
+            ? navigator.locks.request(INDEX_NAME, update) : update();
+        const next = mutation.then(run, run);
+        mutation = next.catch(() => {});
+        return next;
+    };
     const ensureTag = (index, name, color) => {
         const existing = index.tags.find(tag => tag.name === name);
         if (existing) return existing;
@@ -63,14 +66,21 @@ export function createCoordinateRepository({ ports = createCoordinateHostPorts()
         ports,
         loadIndex: readIndex,
         invalidate() { cache = null; },
-        async getItem(id) { if (!id) return null; const result = await readJson(ports, fileNameOf(id)); return result.missing ? null : result.value; },
+        async getItem(id) {
+        if (!id) return null;
+        const result = await readJson(ports, fileNameOf(id));
+        return result.missing ? null : result.value;
+    },
         getAllItems: async () => (await readIndex()).items.map(item => ({ ...item, html: '' })),
         hasSpaceNote: (id, chatId) => cache?.items.some(item => item.kind === SPACE_NOTE_KIND && item.id === id && String(item.chatId) === String(chatId)) ?? null,
         countItems: async () => (await readIndex()).items.length,
         getTags: async () => [...(await readIndex()).tags],
         estimateBytes: async () => (await readIndex()).items.reduce((sum, item) => sum + (Number(item.bytes) || 0), 0),
         formatBytes,
-        checkSize: async () => { const bytes = await api.estimateBytes(); return { bytes, over: bytes > (Number(ports.settings()?.anchorSizeWarnBytes) || warnBytes), warnBytes }; },
+        checkSize: async () => {
+        const bytes = await api.estimateBytes();
+        return { bytes, over: bytes > (Number(ports.settings()?.anchorSizeWarnBytes) || warnBytes), warnBytes };
+    },
         addItem: item => serial(() => addItemUnlocked(item)),
         addSpaceNote(input) {
             const note = createSpaceNote(input);
@@ -78,7 +88,8 @@ export function createCoordinateRepository({ ports = createCoordinateHostPorts()
         },
         deleteItem: id => serial(async () => {
             if (!id) return;
-            const current = await readIndex(); const removed = current.items.find(item => item.id === id);
+            const current = await readIndex();
+            const removed = current.items.find(item => item.id === id);
             const original = await api.getItem(id);
             const idx = cloneIndex(current);
             await deleteJson(ports, fileNameOf(id));
@@ -99,14 +110,30 @@ export function createCoordinateRepository({ ports = createCoordinateHostPorts()
         }),
         addTag: (name, color) => serial(async () => {
             const nm = String(name || '').trim(); if (!nm) return null;
-            const current = await readIndex(); const old = current.tags.find(tag => tag.name === nm); if (old) return old;
+            const current = await readIndex();
+            const old = current.tags.find(tag => tag.name === nm);
+            if (old) return old;
             const idx = cloneIndex(current);
             const tag = ensureTag(idx, nm, color); await saveIndex(idx); return tag;
         }),
-        renameTag: (id, name) => serial(async () => { const idx = cloneIndex(await readIndex()); const tag = idx.tags.find(x => x.id === id); const nm = String(name || '').trim(); if (tag && nm && tag.name !== nm) { tag.name = nm; await saveIndex(idx); } }),
-        recolorTag: (id, color) => serial(async () => { const idx = cloneIndex(await readIndex()); const tag = idx.tags.find(x => x.id === id); if (tag) { tag.color = String(color || ''); await saveIndex(idx); } }),
+        renameTag: (id, name) => serial(async () => {
+            const idx = cloneIndex(await readIndex());
+            const tag = idx.tags.find(item => item.id === id);
+            const nextName = String(name || '').trim();
+            if (!tag || !nextName || tag.name === nextName) return;
+            tag.name = nextName;
+            await saveIndex(idx);
+        }),
+        recolorTag: (id, color) => serial(async () => {
+            const idx = cloneIndex(await readIndex());
+            const tag = idx.tags.find(item => item.id === id);
+            if (!tag) return;
+            tag.color = String(color || '');
+            await saveIndex(idx);
+        }),
         updateTag: (id, name, color) => serial(async () => {
-            const idx = cloneIndex(await readIndex()); const tag = idx.tags.find(item => item.id === id);
+            const idx = cloneIndex(await readIndex());
+            const tag = idx.tags.find(item => item.id === id);
             const nextName = String(name || '').trim();
             if (!tag) return;
             const resolvedName = nextName || tag.name;
@@ -115,17 +142,25 @@ export function createCoordinateRepository({ ports = createCoordinateHostPorts()
             tag.name = resolvedName; tag.color = nextColor;
             await saveIndex(idx);
         }),
-        setItemTags: (id, tags) => serial(async () => { const item = await api.getItem(id); if (!item) return; item.tags = Array.isArray(tags) ? [...tags] : []; await api._addItemUnlocked(item); }),
-        findItemIdsByFloor: async (chatId, floor) => (await readIndex()).items.filter(item => item.kind !== SPACE_NOTE_KIND && String(item.chatId) === String(chatId) && (Number(item.messageId) === Number(floor) || Number(item.floorIndex) === Number(floor))).map(item => item.id),
+        setItemTags: (id, tags) => serial(async () => {
+            const item = await api.getItem(id);
+            if (!item) return;
+            item.tags = Array.isArray(tags) ? [...tags] : [];
+            await addItemUnlocked(item);
+        }),
+        findItemIdsByFloor: async (chatId, floor) => {
+            const { items } = await readIndex();
+            return items.filter(item => item.kind !== SPACE_NOTE_KIND
+                && String(item.chatId) === String(chatId)
+                && (Number(item.messageId) === Number(floor) || Number(item.floorIndex) === Number(floor)))
+                .map(item => item.id);
+        },
         listByChat: async () => {
             const items = await api.getAllItems();
-            const noteChats = new Set(items.filter(item => item.kind === SPACE_NOTE_KIND).map(item => String(item.chatId)));
             const buckets = new Map();
             for (const item of items) {
-                // Branches can share a hash. In chats with notes, group by the actual chat file.
-                const key = item.chatIdHash != null && !noteChats.has(String(item.chatId))
-                    ? `h:${item.chatIdHash}`
-                    : `c:${item.chatId || '(unknown)'}`;
+                // 分支和主聊天可共享 hash，收藏跟随实际文件。
+                const key = String(item.chatId ?? '');
                 const bucket = buckets.get(key) || {
                     chatId: item.chatId, chatIdHash: item.chatIdHash ?? null,
                     chatName: item.chatName || '(未命名聊天)', charName: item.charName || '',
@@ -166,20 +201,20 @@ export function createCoordinateRepository({ ports = createCoordinateHostPorts()
                 throw partialError(error, { partial: completedItemIds.length > 0, completedItemIds });
             }
         }),
-        renameChatId: (oldId, newId, name = '', hash = null) => serial(async () => { const idx = cloneIndex(await readIndex()); const hit = idx.items.filter(item => String(item.chatId) === String(oldId)); if (!hit.length) return 0; for (const meta of hit) { meta.chatId = String(newId); meta.chatName = String(name || newId); if (hash != null) meta.chatIdHash = hash; } await saveIndex(idx); for (const meta of hit) { const item = await api.getItem(meta.id); if (item) { item.chatId = String(newId); item.chatName = String(name || newId); if (hash != null) item.chatIdHash = hash; await api._addItemUnlocked(item); } } return hit.length; }),
-        healChatByHash: (currentId, name, hash) => serial(async () => { if (currentId == null || hash == null) return 0; const want = Number(hash); const idx = cloneIndex(await readIndex()); const hit = idx.items.filter(item => item.kind !== SPACE_NOTE_KIND && ((item.chatIdHash != null && Number(item.chatIdHash) === want) || (item.chatIdHash == null && strHash(item.chatId) === want) || String(item.chatId) === String(currentId))); let changed = 0; for (const meta of hit) { if (String(meta.chatId) !== String(currentId) || meta.chatName !== String(name || currentId) || Number(meta.chatIdHash) !== want) { meta.chatId = String(currentId); meta.chatName = String(name || currentId); meta.chatIdHash = hash; changed++; } } if (changed) await saveIndex(idx); for (const meta of hit) { const item = await api.getItem(meta.id); if (item && (String(item.chatId) !== String(currentId) || Number(item.chatIdHash) !== want)) { item.chatId = String(currentId); item.chatName = String(name || currentId); item.chatIdHash = hash; await api._addItemUnlocked(item); } } return changed; }),
-        adoptOrphans: (charName, existingIds, currentId, name, hash = null) => serial(async () => {
-            if (!String(charName || '').trim() || !String(currentId || '').trim() || !(existingIds instanceof Set || Array.isArray(existingIds))) return 0;
-            const allowed = new Set(Array.from(existingIds, value => String(value || '').replace(/\.jsonl$/i, '')).filter(Boolean));
-            if (allowed.size !== 1 || !allowed.has(String(currentId).replace(/\.jsonl$/i, ''))) return 0;
-            const idx = cloneIndex(await readIndex()); const hit = idx.items.filter(item => item.kind !== SPACE_NOTE_KIND && String(item.charName || '') === String(charName) && !allowed.has(String(item.chatId)));
-            for (const meta of hit) { meta.chatId = String(currentId); meta.chatName = String(name || currentId); if (hash != null) meta.chatIdHash = hash; }
-            if (hit.length) await saveIndex(idx);
-            for (const meta of hit) { const item = await api.getItem(meta.id); if (item) { item.chatId = String(currentId); item.chatName = String(name || currentId); if (hash != null) item.chatIdHash = hash; await api._addItemUnlocked(item); } }
-            return hit.length;
+        renameChatId: (oldId, newId, name = '', hash = null) => serial(async () => {
+            const idx = cloneIndex(await readIndex());
+            const matches = idx.items.filter(item => String(item.chatId) === String(oldId));
+            if (!matches.length) return 0;
+            const patch = { chatId: String(newId), chatName: String(name || newId) };
+            if (hash != null) patch.chatIdHash = hash;
+            for (const meta of matches) {
+                const item = await api.getItem(meta.id);
+                if (item) await uploadJson(ports, fileNameOf(meta.id), { ...item, ...patch });
+                Object.assign(meta, patch);
+            }
+            await saveIndex(idx);
+            return matches.length;
         }),
     };
-    // Internal form avoids nesting a second queue while a mutation is already running.
-    api._addItemUnlocked = addItemUnlocked;
     return api;
 }

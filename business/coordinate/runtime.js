@@ -14,4 +14,3 @@ export function createCoordinateRuntime(options = {}) {
     singleton = { ports, repository, feature, migrationPromise, destroy() { feature.destroy(); if (singleton?.feature === feature) singleton = null; } };
     return singleton;
 }
-export function getCoordinateRuntime() { return singleton; }

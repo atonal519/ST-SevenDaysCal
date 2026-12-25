@@ -68,6 +68,8 @@ export function createLinesActions(env = {}) {
             const target = parseLines(raw)[Number(index)];
             if (!target) return env.toast?.('这条线已不存在，请刷新面板', true);
             if (!(await env.confirm?.({ title: '删除这条线', body: `将删除「${target.name || '未命名'}」这一条，其它事件线保留。此操作不可撤销。`, confirmText: '删除', cancelText: '取消' }))) return;
+            const latest = env.readSaved?.();
+            if (latest?.raw !== raw || latest?.ts !== saved?.ts) return env.toast?.('线已变化，请重新确认删除', true);
             const result = deleteLine(raw, Number(index));
             if (!result.ok) return env.toast?.('删除失败：条目错位，请刷新后重试', true);
             env.write?.(manualLineStore(saved, result.raw).value);

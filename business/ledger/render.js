@@ -182,14 +182,17 @@ export function saveLedgerEditor() {
     // 到期锚：两框都有效则成锚，否则清空（约定/周期可留空＝未定档）。
     const dueMd = ledgerReadMd('#sp-led-f-due-m', '#sp-led-f-due-d', cal);
     const previousDue = e.到期锚?.历日期;
-    const sameDue = dueMd && previousDue && dueMd.month === previousDue.month && dueMd.day === previousDue.day;
-    patch.到期锚 = dueMd ? { 历日期: sameDue ? { ...previousDue, ...dueMd } : dueMd } : null;
+    patch.到期锚 = dueMd ? { ...e.到期锚, 历日期: { ...previousDue, ...dueMd } } : null;
     // 起始锚：仅 advanced 展开时才读、才改；未展开保持原值不动（防手滑改基准）。
     if (_ledgerEditor.advanced) {
         const startMd = ledgerReadMd('#sp-led-f-start-m', '#sp-led-f-start-d', cal);
-        if (startMd) patch.起始锚 = { 楼层: e.起始锚?.楼层 ?? null, 历日期: startMd };
+        const previous = e.起始锚?.历日期;
+        if (startMd && (previous?.month !== startMd.month || previous?.day !== startMd.day)) {
+            patch.起始锚 = { 楼层: e.起始锚?.楼层 ?? null, 历日期: { ...previous, ...startMd } };
+        }
     }
     ledger.updateEntry(e.id, patch);
+    env.refreshLedger?.();
     closeLedgerEditor();
 }
 
@@ -276,6 +279,7 @@ export async function execBatch(scope, ids) {
         const ok = await env.spConfirm({ title: '批量归档', body: `把选中的 ${ids.length} 个活跃刻度移入归档？可在归档里捞回。`, confirmText: '归档', cancelText: '取消' });
         if (!ok) return;
         ids.forEach(id => ledger.closeEntry(id));
+        env.refreshLedger?.();
         batchReset();
         if (axisState.almanacMode) env.renderAlmanacPanel();
         env.showToast(`已归档 ${ids.length} 个刻度条目`);

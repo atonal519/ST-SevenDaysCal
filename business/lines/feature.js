@@ -16,9 +16,8 @@ import { publicCueChips, stripInternalLineLines } from './vectors/codec.js';
 import { vectorGlyphSvg } from './vectors/glyph.js';
 import { linesViewModel } from './render.js';
 import { buildLineInjectText, inlineState } from './inline.js';
-import { chooseSwipeLayer, floorToFinalize, markEditedFloor } from './strategy.js';
 import { renderActionMenu } from '../utils/action-menu.js';
-import { changeCurrentLineStore, freezeLineStore, generatedLineStore, lineStoreMatches, manualLineStore, normalizeLineGeneratedAt, normalizeLineHistory, restoreLineHistoryVersion, retiredLineStore, snapshotLineStore } from './version-history.js';
+import { freezeLineStore, generatedLineStore, lineStoreMatches, manualLineStore, normalizeLineGeneratedAt, normalizeLineHistory, restoreLineHistoryVersion, retiredLineStore, snapshotLineStore } from './version-history.js';
 import { createDeadlineSignal, LINES_TIME_LIMITS } from '../../runtime/deadline.js';
 
 const LINE_EDGE_COLORS = Object.freeze({
@@ -98,11 +97,11 @@ export function createLinesFeature(env = {}) {
             // Only the current generation owner may repaint the shared loading label after an async boundary.
             if (!owner?.controller || owner.controller.signal.aborted
                 || runtime.controller !== owner.controller
-                || !owners.isCurrent(owner, { chatId: env.chatId?.(), chatRevision: owners.currentChatRevision() })) return;
+                || !owners.isCurrent(owner)) return;
             runtime.start(owner.controller, label);
             if (env.isPanelActive?.()) refreshPanel?.();
         },
-        cleanup: (owner, chatId, options) => cleanupOwner(owner, chatId, options),
+        cleanup: (owner, options) => cleanupOwner(owner, options),
         fail: (error, options = {}) => {
             const { owner, reasonCode } = options;
             if (currentGenerationOwner(owner)) lastGenerationFailure = { chatId: owner.chatId, chatRevision: owner.chatRevision, text: failureText(error, reasonCode) };
@@ -311,7 +310,7 @@ export function createLinesFeature(env = {}) {
         injection?.refresh?.();
         env.refreshInlineWindow?.(true);
     };
-    const commitGenerationResult = async (raw, { silent, owner, swipeCtx, commitBaseline } = {}) => {
+    const commitGenerationResult = async (raw, { silent, owner, commitBaseline } = {}) => {
         const chatId = env.chatId?.();
         const key = env.cacheKey?.();
         const baselineStore = snapshotLineStore(commitBaseline?.store ?? env.readSaved?.() ?? {});
@@ -340,14 +339,6 @@ export function createLinesFeature(env = {}) {
         if (stored?.stale) return { ...stored, ok: true };
         const ui = await runGenerationUiEffect(() => {
             runtime.cache(raw);
-            if (swipeCtx?.mesId != null) {
-                const rec = swipeStore.read(chatId, swipeCtx.mesId) || { baseline: swipeCtx.baselineRaw ?? commitBaseline?.raw ?? '', swipes: {}, view: 'user', charName: '' };
-                if (rec.baseline == null) rec.baseline = swipeCtx.baselineRaw ?? commitBaseline?.raw ?? '';
-                if (!rec.baselineMeta) rec.baselineMeta = { generatedAt: normalizeLineGeneratedAt(baselineStore.generatedAt) };
-                rec.swipes[String(swipeCtx.swipeId ?? 0)] = raw;
-                rec.swipeMeta = { ...(rec.swipeMeta || {}), [String(swipeCtx.swipeId ?? 0)]: { generatedAt: next.value.generatedAt } };
-                swipeStore.write(chatId, swipeCtx.mesId, rec);
-            }
             if (env.isPanelActive?.()) refreshPanel(true);
             syncInline();
         });
@@ -366,10 +357,10 @@ export function createLinesFeature(env = {}) {
             ? { ...stored, uiApplied: ui.ok, ...(ui.ok ? {} : { uiError: ui.error }) }
             : { ...(stored && typeof stored === 'object' ? stored : { ok: true }), uiApplied: ui.ok, ...(ui.ok ? {} : { uiError: ui.error }) };
     };
-    const cleanupOwner = (owner, chatId, { preserveFailureUi = false } = {}) => {
+    const cleanupOwner = (owner, { preserveFailureUi = false } = {}) => {
         const timedOutOwner = owner?.controller?.signal?.reason?.code === 'operation-timeout'
-            && owners.isOwner(owner, { chatId, chatRevision: owner.chatRevision });
-        if (!owners.isCurrent(owner, { chatId }) && !timedOutOwner) return false;
+            && owners.isOwner(owner);
+        if (!owners.isCurrent(owner) && !timedOutOwner) return false;
         runtime.finish(owner.controller);
         owners.finish(owner);
         if (env.isPanelActive?.() && !preserveFailureUi) refreshPanel();
@@ -420,24 +411,6 @@ export function createLinesFeature(env = {}) {
         runtime.abort(reason);
         if (restore && !env.isEditing?.() && owner?.baseline && owner.baseline.chatId === env.chatId?.() && canonicalMatches(owner.baseline)) env.restoreBaseline?.(owner.baseline);
     };
-    const rerunSwipe = async ({ mesId, forceRegen = false } = {}) => {
-        const swipe = env.swipeEnv || {};
-        const cfg = swipe.loadConfig?.() || {};
-        if (!cfg.url || !cfg.key) return;
-        const chatId = swipe.chatId?.();
-        const swipeId = Number(swipe.swipeId?.(mesId) ?? 0);
-        if (env.isEditing?.()) return;
-        const expectedSaved = env.readSaved?.() || env.generationEnv?.readSaved?.() || null;
-        const expectedCanonical = expectedSaved ? snapshotLineStore(expectedSaved) : (env.readRaw?.() ? { raw: env.readRaw(), ts: null } : null);
-        if (!forceRegen && applyStoredSwipe({ chatId, mesId, swipeId, key: swipe.key?.(), writeStore: swipe.writeStore, render: swipe.render, syncInline: swipe.syncInline, expectedCanonical })) return;
-        const rec = swipeStore.read(chatId, mesId);
-        let baseline = forceRegen ? (env.readSaved?.() || env.generationEnv?.readSaved?.() || (env.readRaw?.() ? { raw: env.readRaw?.(), ts: null } : null)) : rec?.baseline;
-        if (forceRegen && baseline && typeof baseline === 'object') baseline = snapshotLineStore(baseline);
-        if (forceRegen && !baseline) baseline = null;
-        if (baseline == null) return;
-        if (runtime.busy) runtime.abort('superseded-owner');
-        return generation?.run?.(true, { mesId: Number(mesId), swipeId, baselineRaw: typeof baseline === 'object' ? baseline.raw : baseline, forceReroll: true });
-    };
     const onMessageReceived = ({ messageId, type } = {}) => {
         if (!env.pluginEnabled?.() || env.getSettings?.().linesEnabled === false) return false;
         const mid = Number(messageId);
@@ -459,8 +432,6 @@ export function createLinesFeature(env = {}) {
     const onCharacterRendered = async ({ messageId, autoSuppressed = false } = {}) => {
         if (!env.pluginEnabled?.() || env.getSettings?.().linesEnabled === false) return;
         const mid = Number(messageId);
-        const signature = env.floorSignature?.(mid) || '';
-        lifecycle.floorTextSig[mid] = signature;
         if (lifecycle.pendingReroll || lifecycle.pendingSwipeGen?.mesId === mid) {
             lifecycle.consumePendingReroll();
             lifecycle.consumePendingSwipe(mid);
@@ -514,22 +485,8 @@ export function createLinesFeature(env = {}) {
     const onSwiped = async ({ mesId, info } = {}) => {
         if (!env.pluginEnabled?.() || env.getSettings?.().linesEnabled === false) return;
         const mid = Number(mesId);
-        const swipeId = Number(info?.nextSwipeId ?? env.swipeId?.(mid) ?? 0);
-        const decision = chooseSwipeLayer({ pendingGeneration: !!info?.pendingGeneration, swipeId, stored: swipeStore.read(env.chatId?.(), mid), baseline: '' });
-        if (decision.action === 'wait') { lifecycle.markPendingSwipe(mid); return; }
-        lifecycle.floorTextSig[mid] = env.floorSignature?.(mid) || '';
+        if (info?.pendingGeneration) { lifecycle.markPendingSwipe(mid); return; }
         await appendInlineBlock(mid, false);
-    };
-    const onEdited = ({ mesId } = {}) => {
-        if (!env.pluginEnabled?.() || env.getSettings?.().linesEnabled === false) return;
-        const mid = Number(mesId); if (!Number.isFinite(mid)) return;
-        const edited = markEditedFloor({ messageId: mid, signature: env.floorSignature?.(mid) || '' });
-        if (edited) lifecycle.floorTextSig[edited.messageId] = edited.signature;
-    };
-    const onSent = ({ insertAt } = {}) => {
-        if (!env.pluginEnabled?.() || env.getSettings?.().linesEnabled === false) return;
-        const floor = floorToFinalize({ chat: env.chat?.(), insertAt });
-        if (floor != null) swipeStore.clear(env.chatId?.(), floor);
     };
     const onGenerationStarted = ({ genType, dryRun } = {}) => {
         injection?.refresh?.();
@@ -690,41 +647,12 @@ export function createLinesFeature(env = {}) {
         renderBody(body);
         return body;
     };
-    const applyStoredSwipe = ({ chatId, mesId, swipeId, key, writeStore, render, syncInline, expectedCanonical } = {}) => {
-        if (env.isEditing?.()) return false;
-        const rec = swipeStore.read(chatId, mesId);
-        const hit = rec?.swipes?.[String(swipeId)];
-        if (hit == null || !key || typeof writeStore !== 'function' || rec?.baseline == null) return false;
-        const hasSaved = typeof env.readSaved === 'function' || typeof env.generationEnv?.readSaved === 'function';
-        const saved = typeof env.readSaved === 'function' ? (env.readSaved() || {}) : (env.generationEnv?.readSaved?.() || {});
-        const current = hasSaved ? snapshotLineStore(saved) : { raw: env.readRaw?.() || '', ts: null };
-        if (expectedCanonical && (current.raw !== String(expectedCanonical.raw || '') || (expectedCanonical.ts != null && current.ts !== expectedCanonical.ts))) return false;
-        if (hasSaved && ![rec.baseline, ...Object.values(rec.swipes || {})].includes(current.raw)) return false;
-        if (!hasSaved && current.raw && ![rec.baseline, ...Object.values(rec.swipes || {})].includes(current.raw)) return false;
-        const targetGeneratedAt = hit === rec.baseline
-            ? normalizeLineGeneratedAt(rec.baselineMeta?.generatedAt)
-            : normalizeLineGeneratedAt(rec.swipeMeta?.[String(swipeId)]?.generatedAt);
-        const target = changeCurrentLineStore(current, hit, { now: Date.now(), generatedAt: targetGeneratedAt, archiveCurrent: current.raw !== hit }).value;
-        writeStore(key, target);
-        runtime.cache(hit);
-        render?.(hit);
-        syncInline?.(chatId);
-        return true;
-    };
     return {
-        runtime, lifecycle, swipeStore, injection, generation, actions, dashed,
+        runtime, lifecycle, injection, generation, actions, dashed,
         nextChatRevision: () => owners.nextChatRevision(),
-        invalidateGeneration: () => owners.invalidate('lines-generation'),
-        isCurrent: (owner, identity) => owners.isOwner(owner, identity),
-        finishOwner: owner => owners.finish(owner),
         widget,
         detectInGameDayChange: ({ day = env.dayAnchor?.(), decide = env.dayAdvance } = {}) => lifecycle.detectInGameDayChange({ day, decide }),
-        readSwipe: (chatId, mesId) => swipeStore.read(chatId, mesId),
-        writeSwipe: (chatId, mesId, data) => swipeStore.write(chatId, mesId, data),
-        clearSwipe: (chatId, mesId) => swipeStore.clear(chatId, mesId),
         clearAllSwipe: chatId => swipeStore.clearAll(chatId),
-        applyStoredSwipe,
-        rerunSwipe,
         generate: (...args) => actions?.reroll?.(...args),
         advance: (...args) => actions?.advance?.(...args),
         reroll: (...args) => actions?.reroll?.(...args),
@@ -736,7 +664,7 @@ export function createLinesFeature(env = {}) {
         get sheet() { return sheet; },
         setSheet: value => { if (value === 'events' || value === 'dashed') sheet = value; return sheet; },
         renderLines, inlineHtml, appendInlineBlock, syncInline, commitGenerationResult, cleanupOwner, abortGeneration,
-        onMessageReceived, onCharacterRendered, onDateAftermath, onSwiped, onEdited, onSent, onGenerationStarted, onToken, onGenerationEnded,
+        onMessageReceived, onCharacterRendered, onDateAftermath, onSwiped, onGenerationStarted, onToken, onGenerationEnded,
         isStreaming: () => Date.now() < lifecycle.streamUntil,
         resetCounter: () => { lifecycle.counter = 0; },
         setLastDay: value => { lifecycle.lastDay = value; },

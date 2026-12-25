@@ -1,9 +1,9 @@
 import { normalizeSpaceDocument, spacePageId } from './schema.js';
 
-export function createSpaceRepository({ captureIdentity, isCurrent, readStore, writeStore } = {}) {
+export function createSpaceRepository({ captureIdentity, readStore, writeStore } = {}) {
     let document = normalizeSpaceDocument(null);
     const capture = () => captureIdentity?.();
-    const current = target => !!target && !!isCurrent?.(target);
+    const current = target => !!target?.historyKey;
     const read = target => target?.historyKey ? readStore?.(target.historyKey) : null;
     const load = (target = capture()) => {
         if (current(target)) document = normalizeSpaceDocument(read(target));

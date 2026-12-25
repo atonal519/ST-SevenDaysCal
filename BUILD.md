@@ -17,8 +17,15 @@
 | 间 | `business/space/` |
 | 棱 | `business/theater/` |
 | 坐标 | `business/coordinate/` |
+| 内置记忆、外部记忆读取 | `memory.js`、`business/memory/` |
 
-楼内渲染位于 `business/inline/`，宿主适配与存储位于 `runtime/`，窗口和用户名遮罩位于 `ui/`。保存与生成约定见 [AGENTS.md](AGENTS.md)。
+主面板结构由 `ui/panel-template.js` 输出。入口按窗口、剧情、历法和设置分组绑定事件。API、世界书、历法管理、便携导入导出的交互分别位于 `ui/api-settings.js`、`ui/world-info-settings.js`、`ui/calendar-manager-events.js` 和 `ui/portable-chat.js`。导入覆盖检查与模块合并由 `runtime/portable-chat-data.js` 处理。
+
+世界书的宿主读取及聊天选择保存在 `runtime/world-info-books.js`，激活、标题补充及「间」的追问选材在 `business/memory/world-info-context.js`。菜单和衣橱共用 `ui/point/recommendation-dialog.js` 的弹窗交互，各自管理生成和图片任务。楼内渲染位于 `business/inline/`，宿主适配与存储位于 `runtime/`，窗口和用户名遮罩位于 `ui/`。保存与生成约定见 [AGENTS.md](AGENTS.md)。
+
+内容 API 选择共享预设时，编辑器和新请求都按 ID 读取最新保存的连接。千千结和构画共用模型、地址和密钥，构画的附加参数保存在预设的 `spAdditionalParams`。选择或编辑预设不会覆盖独立主配置。取消选择或找不到预设时使用主配置。机械任务和小剧场未指定有效连接时跟随内容 API。
+
+棱的本机草稿按角色头像文件名或群组 ID 和聊天名区分。旧草稿只有聊天名，在同名旧草稿区保留，用户可以查看和永久保存。「间」取材只读取当前归属的草稿和本聊天的永久作品。
 
 间的点修改卡随回复保存逐条校验值，编号、目标校验和替换共用点解析器；仅核对目标内容与日期归属，其他条目应用后可继续操作。旧卡缺少逐条资料时沿用原整份校验。
 

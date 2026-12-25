@@ -391,3 +391,34 @@ test('多模块时内层默认收起，单模块时唯一模块默认展开', ()
     feature.mount(ai, false);
     assert.match(html(), /<details class="sp-almanac-inline sp-dash-region" data-seg="almanac" open>/);
 });
+
+test('关闭楼内显示后，已排队的可见性通知不能重新挂卡', () => {
+    const original = globalThis.IntersectionObserver;
+    let callback, disconnected = 0, enabled = true;
+    globalThis.IntersectionObserver = class {
+        constructor(cb) { callback = cb; }
+        observe() {}
+        disconnect() { disconnected++; }
+    };
+    const { feature, message } = userHarness({
+        getSettings: () => ({ inlineRenderEnabled: enabled }),
+        documentRef: { createElement, querySelectorAll: sel => sel === '#chat .mes' ? [message] : [] },
+    });
+    try {
+        feature.refresh(true);
+        assert.ok(renderedBox(message));
+        enabled = false;
+        feature.refresh(true);
+        assert.equal(disconnected, 1);
+        callback([{ target: message, isIntersecting: true }]);
+        assert.equal(feature.getRoots().length, 0);
+        enabled = true;
+        callback([{ target: message, isIntersecting: true }]);
+        assert.equal(feature.getRoots().length, 0);
+        feature.refresh(true);
+        assert.ok(renderedBox(message));
+    } finally {
+        feature.destroy();
+        globalThis.IntersectionObserver = original;
+    }
+});

@@ -409,6 +409,10 @@ export function createInlineFeature(env = {}) {
         env.removeLegacy?.();
     };
     const clear = () => {
+        inlineObserver?.disconnect();
+        inlineObserver = null;
+        clearTimer(refreshTimer);
+        refreshTimer = refreshInput = null;
         cancelExpandScroll();
         syncRenderedChat();
         if (managed) {
@@ -470,7 +474,7 @@ export function createInlineFeature(env = {}) {
     };
     const directBoxes = msg => [...(msg?.querySelectorAll?.(':scope > ' + BOX_SELECTOR) || [])];
     const mount = (el, isLatest, { freezeSnapshots = true } = {}) => {
-        if (!pluginEnabled() || !el) return;
+        if (!pluginEnabled() || getSettings().inlineRenderEnabled === false || !el) return;
         syncRenderedChat();
         const msg = el.querySelector?.('.mes_text');
         if (!msg) return;
@@ -646,14 +650,16 @@ export function createInlineFeature(env = {}) {
     };
     const ensureInlineObserver = () => {
         if (inlineObserver || typeof globalThis.IntersectionObserver !== 'function') return;
-        inlineObserver = new globalThis.IntersectionObserver(entries => {
+        const observer = new globalThis.IntersectionObserver(entries => {
+            if (inlineObserver !== observer || !pluginEnabled() || getSettings().inlineRenderEnabled === false) return;
             const current = computeWindow();
             for (const entry of entries) {
                 const el = entry.target;
                 const latest = el === current.currentEl;
-                if (entry.isIntersecting) mount(el, latest, { freezeSnapshots: false });
+                if (entry.isIntersecting && current.winSet.has(el)) mount(el, latest, { freezeSnapshots: false });
             }
         }, { root: null, rootMargin: '200px 0px', threshold: 0 });
+        inlineObserver = observer;
     };
     const recompute = (shared = null) => {
         if (managed) { recomputeManaged({ freezeSnapshots: shared?.freezeSnapshots !== false }); return; }
@@ -717,9 +723,7 @@ export function createInlineFeature(env = {}) {
     };
     const destroy = () => {
         initialized = false;
-        inlineObserver?.disconnect?.();
         chatObserver?.disconnect?.();
-        inlineObserver = null;
         chatObserver = null;
         clearTimer(refreshTimer); clearTimer(chatMutationTimer); clearTimer(chatRetryTimer);
         refreshTimer = chatMutationTimer = chatRetryTimer = null;

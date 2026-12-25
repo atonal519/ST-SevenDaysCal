@@ -3,6 +3,7 @@ import { initializeSharedProcessingPrompt, getSharedProcessingPrompt, updateShar
 // runtime/settings.js — 设置数据读写、功能开关与 API 预设。
 import { extension_settings } from '../../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../../script.js';
+import { resolveApiProfile } from './api-profile.js';
 
 export const PLUGIN_ID  = 'schedule-planner';
 
@@ -11,17 +12,12 @@ export const DEFAULT_SETTINGS = {
     apiKey  : '',
     apiModel: '',
     apiAdditionalParams: '',
-    // API 存储快切：把整套 API 配置存成命名预设，多套之间切换。
-    // 每项保存 loadCfg 的完整快照；spAdditionalParams 归构画所有，其他插件的参数各自保留。
-    // 与上面扁平的 apiUrl/apiKey/... 并存：当前配置字段仍是「当前生效」的唯一真源，
-    // 预设是命名快照；切换后立即填入并应用。
+    // 内容 API 引用共享预设，未选或预设已删除时使用上面的独立主配置。
     apiPresets       : [],
-    apiPresetActiveId: '',   // 上次选中的预设 id，纯 UI 高亮/回显用，不代表已生效
-    // 机械任务分流：把「记忆摘要 / 大纲推进判定」这类机械调用路由到某个预设（如便宜小模型），
-    // 默认走上面内容 API；小剧场可通过 theaterPresetId 单独选择。空值表示不分流。
-    // 存的是预设 id；指向的预设被删或缺 url/key 时，loadUtilityCfg() 自动退回主 API。
+    apiPresetActiveId: '',
+    // 机械任务、小剧场可单独分流，未选或连接不完整时跟随内容 API。
     utilityPresetId  : '',
-    theaterPresetId  : '',   // 小剧场正文与美化共用预设引用；空值跟随内容 API
+    theaterPresetId  : '',
     fabShow : true,
     // 插件总开关：false = 构画完全隐身（藏悬浮球 / 楼内块 / 锚点收藏入口，停一切后台判定与潜伏注入），如同未安装；
     // 设置面板仍可从酒馆魔杖菜单进入以重新开启。默认开。
@@ -156,117 +152,16 @@ export function parseAdditionalParams(value) {
     return parsed;
 }
 
-export function normalizeApiTimeout(value) {
-    const n = Number(value);
-    return Number.isInteger(n) && n >= 5 && n <= 600 ? n : 180;
-}
-
 export function loadCfg() {
-    const s = getSettings();
-    return {
-        url          : s.apiUrl   || '',
-        key          : s.apiKey   || '',
-        model        : s.apiModel || '',
-        spAdditionalParams: s.apiAdditionalParams || '',
-        excludeParams: Array.isArray(s.apiExcludeParams) ? s.apiExcludeParams : [],
-        // 单次请求超时（秒），默认 180；覆盖建连+读取全程，防 socket hang up 卡死
-        timeoutSec   : normalizeApiTimeout(s.apiTimeoutSec),
-        stream       : s.apiStream === true,
-    };
+    return resolveApiProfile(getSettings()).profile;
 }
 
 export function loadUtilityCfg() {
-    const id = getSettings().utilityPresetId || '';
-    if (!id) return loadCfg();
-    const p = loadApiPresets().find(x => x.id === id);
-    if (!p || !p.url || !p.key) return loadCfg();   // 预设被删/缺 url/key → 退回主 API
-    return {
-        url          : p.url   || '',
-        key          : p.key   || '',
-        model        : p.model || '',
-        spAdditionalParams: p.spAdditionalParams || '',
-        excludeParams: Array.isArray(p.excludeParams) ? p.excludeParams : [],
-        timeoutSec   : normalizeApiTimeout(p.timeoutSec),
-        stream       : p.stream === true,
-    };
+    return resolveApiProfile(getSettings(), 'utility').profile;
 }
 
 export function loadTheaterCfg() {
-    const id = getSettings().theaterPresetId || '';
-    const p = id ? loadApiPresets().find(x => x.id === id) : null;
-    if (!p || !p.url || !p.key) return loadCfg();
-    return {
-        url          : p.url,
-        key          : p.key,
-        model        : p.model || '',
-        spAdditionalParams: p.spAdditionalParams || '',
-        excludeParams: Array.isArray(p.excludeParams) ? p.excludeParams : [],
-        timeoutSec   : normalizeApiTimeout(p.timeoutSec),
-        stream       : p.stream === true,
-    };
-}
-
-export function saveCfg(c) {
-    parseAdditionalParams(c.spAdditionalParams);
-    const s = getSettings();
-    s.apiUrl           = c.url   || '';
-    s.apiKey           = c.key   || '';
-    s.apiModel         = c.model || '';
-    s.apiAdditionalParams = (c.spAdditionalParams || '').trim();
-    s.apiExcludeParams = Array.isArray(c.excludeParams) ? c.excludeParams : [];
-    s.apiTimeoutSec    = normalizeApiTimeout(c.timeoutSec);
-    s.apiStream        = c.stream === true;
-    saveSettingsDebounced();
-}
-
-export function loadApiPresets() {
-    const arr = getSettings().apiPresets;
-    return Array.isArray(arr) ? arr : [];
-}
-
-export function genPresetId() {
-    return 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-}
-
-export function upsertApiPreset(name, cfg, id) {
-    parseAdditionalParams(cfg?.spAdditionalParams);
-    const list = loadApiPresets();
-    const timeout = normalizeApiTimeout(cfg?.timeoutSec);
-    const snap = {
-        name         : String(name || '').trim() || '未命名',
-        url          : cfg.url   || '',
-        key          : cfg.key   || '',
-        model        : cfg.model || '',
-        excludeParams: Array.isArray(cfg.excludeParams) ? cfg.excludeParams : [],
-        timeoutSec   : timeout,
-        stream       : cfg.stream === true,
-    };
-    const additional = (cfg.spAdditionalParams || '').trim();
-    if (additional) snap.spAdditionalParams = additional;
-    const existing = id ? list.find(p => p.id === id) : null;
-    // 共享预设只更新本方字段；清空不能遗留旧值，也不能删除 QQJ 或其他插件的字段。
-    if (existing) { Object.assign(existing, snap); if (!additional) delete existing.spAdditionalParams; }
-    else { snap.id = genPresetId(); list.push(snap); id = snap.id; }
-    getSettings().apiPresets = list;
-    getSettings().apiPresetActiveId = id;
-    saveSettingsDebounced();
-    return id;
-}
-
-export function deleteApiPreset(id) {
-    const list = loadApiPresets().filter(p => p.id !== id);
-    getSettings().apiPresets = list;
-    if (getSettings().apiPresetActiveId === id) getSettings().apiPresetActiveId = '';
-    if (getSettings().theaterPresetId === id) getSettings().theaterPresetId = '';
-    saveSettingsDebounced();
-}
-
-export function renameApiPreset(id, name) {
-    const p = loadApiPresets().find(x => x.id === id);
-    if (!p) return;
-    const nm = String(name || '').trim();
-    if (nm) p.name = nm;
-    saveSettingsDebounced();
+    return resolveApiProfile(getSettings(), 'theater').profile;
 }
 
 export function fabEnabled() { return getSettings().fabShow !== false; }

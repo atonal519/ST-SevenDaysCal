@@ -1,3 +1,4 @@
+import { sameLedgerEpisode } from './schema.js';
 // 构画刻度的存储层。逻辑根 `sp-ledger` 可承载于当前聊天 metadata；本文件只负责
 // schema、读写和事务，捕获、判定、选择、注入与渲染由同域模块处理。读路径不得创建空根；
 // 批量路径保留输入与同键编辑检查；普通 metadata 一次应用并触发宿主保存。
@@ -234,18 +235,9 @@ export async function applyCapturePlanAtomic({ additions = [], patches = [], met
     try {
         if (!validLedgerIdentity(m.entries, m.seq)) throw Object.assign(new Error('capture-state-invalid'), { phase: 'capture-state-invalid' });
         const applied = [];
-        const gist = value => String(value || '').replace(/\s+/g, '');
-        const sameEpisode = (old, item) => {
-            const a = old?.起始锚, b = item?.起始锚;
-            const date = a?.历日期 && b?.历日期 && a.历日期.month === b.历日期.month && a.历日期.day === b.历日期.day && (a.历日期.year == null || b.历日期.year == null || a.历日期.year === b.历日期.year) && (a.历日期.eraLabel == null || b.历日期.eraLabel == null || a.历日期.eraLabel === b.历日期.eraLabel);
-            const floor = a?.楼层 != null && b?.楼层 != null && Number(a.楼层) === Number(b.楼层);
-            const people = (item?.牵扯 || []).some(x => (old?.牵扯 || []).includes(x));
-            const words = `${old?.事由 || ''} ${(old?.标签 || []).join(' ')}`.split(/[\s、，,]/).filter(x => x.length >= 2);
-            return date && floor && old?.类型 === item?.类型 && people && words.some(x => String(item?.事由 || '').includes(x) || (item?.标签 || []).includes(x));
-        };
         const added = (Array.isArray(additions) ? additions : [])
             .filter(item => !['来源已删除', '待确认'].includes(String(item?.来源状态 || '')))
-            .filter(item => !m.entries.some(existing => gist(existing.事由) === gist(item.事由) || sameEpisode(existing, item)))
+            .filter(item => !m.entries.some(existing => sameLedgerEpisode(existing, item)))
             .map(item => normalizeEntry(item, `L${++m.seq}`));
         for (const change of (Array.isArray(patches) ? patches : [])) {
             const entry = m.entries.find(item => item.id === change?.id);

@@ -1,7 +1,6 @@
 export function createLinesLifecycle() {
     let lastSeenMaxMesId = -1;
     let pendingSwipeGen = null;
-    let floorTextSig = Object.create(null);
     let pendingReroll = false;
     let rerollExcludedAssistant = null;
     let streamUntil = 0;
@@ -12,7 +11,6 @@ export function createLinesLifecycle() {
     return {
         get lastSeenMaxMesId() { return lastSeenMaxMesId; },
         get pendingSwipeGen() { return pendingSwipeGen; },
-        get floorTextSig() { return floorTextSig; },
         get pendingReroll() { return pendingReroll; },
         get rerollExcludedAssistant() { return rerollExcludedAssistant; },
         get streamUntil() { return streamUntil; },
@@ -22,7 +20,6 @@ export function createLinesLifecycle() {
         get confirmedFloor() { return confirmedFloor; },
         set lastSeenMaxMesId(value) { lastSeenMaxMesId = Number(value); },
         set pendingSwipeGen(value) { pendingSwipeGen = value; },
-        set floorTextSig(value) { floorTextSig = value || Object.create(null); },
         set pendingReroll(value) { pendingReroll = !!value; },
         set rerollExcludedAssistant(value) { rerollExcludedAssistant = value; },
         set streamUntil(value) { streamUntil = Number(value) || 0; },
@@ -37,7 +34,7 @@ export function createLinesLifecycle() {
             lastDay = normalized;
             return !!decision?.shouldAdvance;
         },
-        resetChat({ lastSeen = -1, lastDay: initialDay = null } = {}) { lastSeenMaxMesId = Number(lastSeen); pendingSwipeGen = null; floorTextSig = Object.create(null); pendingReroll = false; rerollExcludedAssistant = null; streamUntil = 0; counter = 0; lastDay = initialDay == null ? null : String(initialDay); pendingFloor = null; confirmedFloor = null; },
+        resetChat({ lastSeen = -1, lastDay: initialDay = null } = {}) { lastSeenMaxMesId = Number(lastSeen); pendingSwipeGen = null; pendingReroll = false; rerollExcludedAssistant = null; streamUntil = 0; counter = 0; lastDay = initialDay == null ? null : String(initialDay); pendingFloor = null; confirmedFloor = null; },
         registerFloor(value) { if (pendingFloor) return false; pendingFloor = value || null; return !!pendingFloor; },
         consumeFloor(messageId, chatId) { if (!pendingFloor || Number(pendingFloor.messageId) !== Number(messageId) || String(pendingFloor.chatId) !== String(chatId)) return null; const value = pendingFloor; pendingFloor = null; return value; },
         holdConfirmedFloor(value) { confirmedFloor = value || null; return confirmedFloor; },

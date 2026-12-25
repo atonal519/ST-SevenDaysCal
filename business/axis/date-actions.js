@@ -15,7 +15,7 @@ export function createAxisDateActions(env = {}) {
         const key = env.charKey?.();
         if (!key) { env.toast?.('当前没有角色卡，无法钉日期', null, true); return { ok: false, reason: 'missing-character' }; }
         const calendar = env.calendar?.();
-        const ownerIdentity = { chatId: env.chatId?.(), floor: env.floor?.(), swipe: env.swipe?.() };
+        const ownerIdentity = { floor: env.floor?.(), swipe: env.swipe?.() };
         const today = env.today?.();
         const step = Number(delta || 0);
         const fullTarget = validateCalendarDescriptor(calendar)
@@ -45,19 +45,22 @@ export function createAxisDateActions(env = {}) {
     };
     const saveManual = async (month, day, { storyClock = false, weekday = null } = {}) => {
         const key = env.charKey?.(); if (!key) { env.toast?.('当前没有角色卡，无法钉日期', null, true); return { ok: false, reason: 'missing-character' }; }
-        const ownerIdentity = { chatId: env.chatId?.(), floor: env.floor?.(), swipe: env.swipe?.() };
+        const ownerIdentity = { floor: env.floor?.(), swipe: env.swipe?.() };
         const calendar = env.calendar?.(), count = env.monthCount?.(calendar);
         if (!(month >= 1 && month <= count)) { env.toast?.(`请填 1-${count} 月`, null, true); return { ok: false, reason: 'month' }; }
         const max = env.monthDays?.(calendar, month);
         if (!(day >= 1 && day <= max)) { env.toast?.(`${month} 月只有 1-${max} 日`, null, true); return { ok: false, reason: 'day' }; }
         if (storyClock && (!Number.isInteger(+weekday) || +weekday < 0 || +weekday > 6)) { env.toast?.('请选择故事星期', null, true); return { ok: false, reason: 'weekday' }; }
+        const current = env.today?.();
+        const dateFacts = current
+            ? { ...(current.year != null ? { year: current.year } : {}), ...(current.eraLabel ? { eraLabel: current.eraLabel } : {}) } : {};
         let stored;
         if (env.pending?.()) {
             const confirmed = await env.confirm?.({ title: '发现旧版日期锚点', body: '是否将旧版全局日期仅认领到当前聊天？', confirmText: '认领', cancelText: '取消' });
             if (!confirmed) { env.toast?.('已取消认领，未写入日期', null, 'info'); return { ok: false, reason: 'cancelled' }; }
             stored = storyClock ? (env.repository?.claimCalibration?.(month, day, { refMonth: month, refDay: day, weekday: +weekday, floor: ownerIdentity.floor, sourceFloor: ownerIdentity.floor, swipe: ownerIdentity.swipe }) || { ok: false, reason: 'missing-repository' }) : env.repository?.claim?.(month, day);
         } else {
-            stored = storyClock ? (env.repository?.set?.(month, day, 'calibration', { refMonth: month, refDay: day, weekday: +weekday, floor: ownerIdentity.floor, sourceFloor: ownerIdentity.floor, swipe: ownerIdentity.swipe }) || { ok: false, reason: 'missing-repository' }) : saveAnchor(key, month, day);
+            stored = storyClock ? (env.repository?.set?.(month, day, 'calibration', { ...dateFacts, refMonth: month, refDay: day, weekday: +weekday, floor: ownerIdentity.floor, sourceFloor: ownerIdentity.floor, swipe: ownerIdentity.swipe }) || { ok: false, reason: 'missing-repository' }) : saveAnchor(key, month, day, 'explicit', dateFacts);
         }
         if (!stored?.ok) { env.toast?.('日期保存失败，请重试', null, true); return stored || { ok: false, reason: 'save' }; }
         const monthLabel = env.monthName?.(calendar, month) || `${month}月`;

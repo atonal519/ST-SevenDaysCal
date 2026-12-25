@@ -19,23 +19,7 @@ export function createCoordinateHostPorts(overrides = {}) {
         dom: overrides.dom || (() => globalThis.document),
         settings: overrides.settings || (() => ({})),
         now: overrides.now || (() => Date.now()),
-        listCharacterChatIds: overrides.listCharacterChatIds || (() => listCharacterChatIds({ context, fetch: fetchImpl, headers: overrides.headers || (() => context?.()?.getRequestHeaders?.() || headers()) })),
     };
-}
-
-export async function listCharacterChatIds({ context, fetch, headers } = {}) {
-    const ctx = context?.();
-    const character = ctx?.characters?.[ctx?.characterId];
-    if (!ctx || ctx.groupId || !character?.avatar || !ctx.chatId) return null;
-    const avatar = character.avatar;
-    try {
-        const res = await fetch('/api/characters/chats', { method: 'POST', headers: headers?.() || { 'Content-Type': 'application/json' }, body: JSON.stringify({ avatar_url: avatar, simple: true }) });
-        if (!res?.ok || res.status < 200 || res.status >= 300) return null;
-        const payload = await res.json(); const rows = Array.isArray(payload) ? payload : Array.isArray(payload?.chats) ? payload.chats : payload && typeof payload === 'object' ? Object.values(payload) : null;
-        if (!Array.isArray(rows) || !rows.length) return null;
-        const ids = new Set(rows.filter(row => row && typeof row.file_name === 'string' && row.file_name.trim()).map(row => row.file_name.trim().replace(/\.jsonl$/i, '')));
-        return ids.size ? ids : null;
-    } catch { return null; }
 }
 
 export async function uploadJson(ports, name, value) {

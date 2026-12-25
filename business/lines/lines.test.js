@@ -420,6 +420,8 @@ test('space line locator uses Cue identity, allows ordinary content changes, and
     assert.equal(commitLineWidget(changed, edit, { editIndex: 1, locator: aLocator }).reason, 'line-target-changed');
     const unrelatedChanged = serializeLines([{ ...original[0] }, { ...original[1], desc: '另一条线被人工修改' }]);
     assert.equal(commitLineWidget(unrelatedChanged, edit, { editIndex: 1, locator: aLocator }).ok, true);
+    const collision = serializeLines([original[0], { ...original[1], name: '另一件事', cue: cues[0] }]);
+    assert.equal(commitLineWidget(collision, edit, { editIndex: 1, locator: aLocator }).ok, true);
     const noIdentity = original.map(item => ({ ...item, cue: null }));
     assert.equal(commitLineWidget(serializeLines(noIdentity), edit, { editIndex: 1, locator: { ...noIdentity[0], occurrence: 0 } }).reason, 'line-target-ambiguous');
 });
@@ -614,8 +616,8 @@ test('advance prompt leaves line count to the story and does not require every o
     assert.match(prompt, /本轮有 7 条未锁且未终态线/);
     assert.match(prompt, /数量按当前剧情证据决定（可为 0 或多条/);
     assert.match(prompt, /以更新旧线为主/);
-    assert.match(prompt, /凡本轮新增，须同轮实际省略至少一条/);
-    assert.match(prompt, /只标收束\/淡出却仍输出不算减少/);
+    assert.doesNotMatch(prompt, /凡本轮新增，须同轮实际省略至少一条/);
+    assert.doesNotMatch(prompt, /只标收束\/淡出却仍输出不算减少/);
     assert.match(prompt, /暂未提及本身不作退出理由/);
     assert.match(prompt, /且旧线没有独立后续时，可据实淡出或省略/);
     assert.match(prompt, /逐条核对近期玩家已经执行的行动与 AI 正文已经落实的结果/);
@@ -627,7 +629,7 @@ test('advance prompt leaves line count to the story and does not require every o
     assert.match(fullPrompt, /数量按当前剧情证据决定（可为 0 或多条/);
     assert.doesNotMatch(fullPrompt, /最多输出 8 条|第 9 条起不校验/);
 });
-test('update-first and same-turn retirement rule applies only to advance with active unlocked old lines', () => {
+test('update-first guidance applies only to advance with active unlocked old lines', () => {
     const old = serializeLines([{ name: '旧线', stage: '延展', when: '今天', agency: 'world', desc: '状态', next: '下一步' }]);
     const contexts = [
         ['initial', old, { intent: 'initial' }, false],
@@ -639,7 +641,7 @@ test('update-first and same-turn retirement rule applies only to advance with ac
     for (const [name, raw, context, applies] of contexts) {
         const prompt = buildLinesPrompt('用户', '角色', 'user', raw, 'macro', context, 'off', 'positive', 'fast');
         assert.equal(prompt.includes('以更新旧线为主'), applies, name);
-        assert.equal(prompt.includes('同轮实际省略至少一条'), applies, name);
+        assert.equal(prompt.includes('同轮实际省略至少一条'), false, name);
         assert.match(prompt, /温暖向好/);
         assert.match(prompt, /剧情推进幅度/);
     }
@@ -987,7 +989,7 @@ for (const silent of [false, true]) {
     });
 }
 
-test('line preflight continues after the visible chat changes', async () => {
+test('line preflight is stopped on chat change before sending a request', async () => {
     const owners = createTaskOwnerManager(); let chatId = 'A'; let release; let generations = 0;
     const pending = new Promise(resolve => { release = resolve; });
     const feature = createLinesFeature({
@@ -997,10 +999,10 @@ test('line preflight continues after the visible chat changes', async () => {
     });
     const task = feature.reroll();
     await new Promise(resolve => setImmediate(resolve));
-    chatId = 'B'; owners.nextChatRevision(); feature.onChatChanged({ lastSeen: -1 });
+    chatId = 'B'; feature.actions.invalidatePreflight('chat-changed'); owners.nextChatRevision(); feature.onChatChanged({ lastSeen: -1 });
     release(true);
-    assert.equal((await task).status, 'updated');
-    assert.equal(generations, 1);
+    assert.equal((await task).status, 'cancelled');
+    assert.equal(generations, 0);
     assert.equal(feature.actions.isPreparing(), false);
 });
 
@@ -1058,8 +1060,8 @@ test('manual generation refreshes history after its controller already finished,
                 return '<storylines_widget>\nLine: 新线|起线|今天|world|false|false\nTicket: TICKET-1\nDesc: 当前状态\nNext: 下一步\n</storylines_widget>';
             },
             commit: async () => ({ ok: true, commitState: 'local-applied', uiApplied: true }),
-            cleanup: (owner, chatId, options) => {
-                feature.cleanupOwner(owner, chatId, options);
+            cleanup: (owner, options) => {
+                feature.cleanupOwner(owner, options);
                 if (startNewOwner) {
                     newerOwner = owners.create('lines-generation', { chatId: 'history-finish' });
                     runtime.start(newerOwner.controller, 'new generation');
@@ -1150,7 +1152,7 @@ test('the preparation timer is removed when the API client reaches the model pha
     assert.equal((await task).status, 'updated', 'the model request may outlast preparationMs but remains under totalMs');
 });
 
-test('a legal line reply commits after the visible chat changes', async () => {
+test('chat change stop cancels the old owner without writing the next chat', async () => {
     const owners = createTaskOwnerManager(); let chatId = 'A'; let releaseApi; let apiStarted = false; let committedChat = null; let saved = { raw: '', ts: 1 };
     const controller = createLinesGenerationController({
         owners, chatId: () => chatId, cacheKey: () => 'current-lines', loadConfig: () => ({ url: 'u', key: 'k' }), readSaved: () => saved,
@@ -1160,11 +1162,11 @@ test('a legal line reply commits after the visible chat changes', async () => {
     });
     const task = controller.run();
     while (!apiStarted) await new Promise(resolve => setImmediate(resolve));
-    chatId = 'B'; owners.nextChatRevision();
+    chatId = 'B'; owners.invalidateAll('chat-changed'); owners.nextChatRevision();
     releaseApi();
-    assert.equal((await task).status, 'updated');
-    assert.equal(committedChat, 'B');
-    assert.equal(saved.ts, 2);
+    assert.equal((await task).status, 'cancelled');
+    assert.equal(committedChat, null);
+    assert.equal(saved.ts, 1);
 });
 
 test('inline append effects follow the production generation status matrix', async () => {
@@ -1190,16 +1192,12 @@ test('inline append effects follow the production generation status matrix', asy
     }
 });
 
-test('swipe storage clears only the selected chat and preserves raw layers', () => {
-    const values = new Map();
-    const storage = { get length() { return values.size; }, key: index => [...values.keys()][index] ?? null, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+test('清理旧版 swipe 缓存时保留同名前缀的其他聊天', () => {
+    const values = new Map([['sp-lines-swipe-chat-a-2', 'A'], ['sp-lines-swipe-chat-a-branch-2', 'B']]);
+    const storage = { get length() { return values.size; }, key: index => [...values.keys()][index], removeItem: key => values.delete(key) };
     const store = createSwipeLinesStore({ storage });
-    store.write('chat-a', 2, { baseline: 'A', swipes: { '1': 'A1' } });
-    store.write('chat-b', 2, { baseline: 'B', swipes: { '1': 'B1' } });
-    assert.deepEqual(store.read('chat-a', 2), { baseline: 'A', swipes: { '1': 'A1' } });
     assert.equal(store.clearAll('chat-a'), 1);
-    assert.equal(store.read('chat-a', 2), null);
-    assert.deepEqual(store.read('chat-b', 2), { baseline: 'B', swipes: { '1': 'B1' } });
+    assert.deepEqual([...values.values()], ['B']);
 });
 
 test('injection excludes terminal lines and preserves the hidden-line contract', () => {
@@ -2127,4 +2125,24 @@ for (const mode of ['abort', 'disable']) test(`automatic CMR skips a pending flo
     else settings.linesEnabled = false;
     releaseFirst(); await feature.awaitAutoAdvances();
     assert.equal(runs.length, 1, 'the pending floor must not start');
+});
+
+test('line deletion does not overwrite progression during confirmation', async () => {
+    const raw = '<storylines_widget>\nLine: 甲|起线|早晨|world|false|false\nDesc: 原文\nNext: 等待\n</storylines_widget>';
+    let saved = { raw, ts: 1 };
+    const actions = createLinesActions({
+        readSaved: () => saved,
+        confirm: async () => { saved = { raw: raw.replace('原文', '新进展'), ts: 2 }; return true; },
+        write: next => { saved = next; },
+    });
+    await actions.delete(0);
+    assert.match(saved.raw, /新进展/);
+});
+
+test('旧线损坏记录不占可编辑编号，保留美元字面量', () => {
+    const raw = '<storylines_widget>\nLine: 坏记录\nLine: 甲|起线|上午|world|false|false\nDesc: 保留\nLine: 乙|起线|上午|world|false|true\nDesc: 旧\n</storylines_widget>';
+    const result = parseLines(editLineDescription(raw, 1, '$1 $&').raw);
+    assert.equal(result[0].desc, '保留');
+    assert.equal(result[1].desc, '$1 $&');
+    assert.equal(result[1].pin, true);
 });

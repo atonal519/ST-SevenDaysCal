@@ -20,6 +20,20 @@ export function openApiPresetEditor({ documentRef: doc = globalThis.document, di
     const timeout = input('timeout', initial.timeoutSec, 'number'); timeout.min = '5'; timeout.max = '600';
     const stream = input('stream', '', 'checkbox'); stream.checked = initial.stream;
     const read = () => ({ url: url.value, key: key.value, model: model.value, excludeParams: parseExcludeParams(exclude.value), spAdditionalParams: additional.value, timeoutSec: Number(timeout.value), stream: stream.checked });
+    // 弹窗打开后其他插件可能已经保存过这条预设，只提交用户动过的字段。
+    const changes = () => {
+        const draft = read();
+        draft.key = draft.key.trim();
+        const patch = Object.fromEntries(Object.entries(draft).filter(([field, value]) =>
+            field !== 'key' && JSON.stringify(value) !== JSON.stringify(initial[field])));
+        // 手动改连接时沿用表单所示的地址和配套密钥，避免把外部新密钥发给另一地址。
+        if (draft.url !== initial.url || draft.key) {
+            patch.url = draft.url;
+            patch.key = draft.key || initial.key;
+            if (!patch.key) throw new Error('请填写 URL 和 Key。');
+        }
+        return patch;
+    };
     const modelRow = el('div', 'sp-api-editor-inline'), models = el('details', 'sp-model-list-section'); models.hidden = true;
     const modelSummary = el('summary', 'sp-model-list-summary'), search = input('model-search', ''), list = el('div', 'sp-model-list-items'); search.type = 'search'; search.placeholder = '搜索模型…';
     let names = [];
@@ -27,8 +41,20 @@ export function openApiPresetEditor({ documentRef: doc = globalThis.document, di
     search.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); event.stopPropagation(); } });
     search.addEventListener('input', renderModels); models.append(modelSummary, search, list);
     modelRow.append(model, tool('拉取模型', async () => {
-        const draft = read(), saved = !isNew && !deleted ? actions.read(captured.target) : null;
-        const values = await fetchModels({ ...draft, key: draft.key.trim() || saved?.key || '' }); if (!alive) return;
+        let connection;
+        if (isNew || deleted) {
+            connection = read();
+            connection.key = connection.key.trim();
+        } else {
+            const saved = actions.read(captured.target), patch = changes();
+            if (!Object.hasOwn(patch, 'url')) {
+                url.value = initial.url = saved.url;
+                initial.key = saved.key;
+                if (!Object.hasOwn(patch, 'model')) model.value = initial.model = saved.model;
+            }
+            connection = { ...saved, ...patch };
+        }
+        const values = await fetchModels(connection); if (!alive) return;
         names = values; modelSummary.textContent = `已加载 ${values.length} 个模型`; models.hidden = false; models.open = true; renderModels();
     }));
     const advanced = el('details', 'sp-adv-api'), advancedBody = el('div', 'sp-adv-api-body'), check = el('label', 'sp-api-editor-check'); check.append(stream, el('span', '', '流式传输'));
@@ -38,11 +64,11 @@ export function openApiPresetEditor({ documentRef: doc = globalThis.document, di
         const tools = el('div', 'sp-api-editor-actions'), copy = el('div', 'sp-api-editor-confirm'), confirm = el('div', 'sp-api-editor-confirm'); copy.hidden = true; confirm.hidden = true;
         const copyName = input('copy-name', '');
         copyName.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); event.stopPropagation(); copy.querySelector('button')?.click(); } });
-        copy.append(field('副本名称', copyName), tool('保存副本', async () => { await actions.create(copyName.value, read(), deleted ? null : captured.target); if (alive) { copy.hidden = true; onSaved(); message('已另存共享连接，当前用途保持不变。'); } }), tool('取消另存', async () => { copy.hidden = true; }));
+        copy.append(field('副本名称', copyName), tool('保存副本', async () => { await actions.create(copyName.value, deleted ? read() : changes(), deleted ? null : captured.target); if (alive) { copy.hidden = true; onSaved(); message('已另存共享连接，当前用途保持不变。'); } }), tool('取消另存', async () => { copy.hidden = true; }));
         tools.append(tool('另存为', async () => { copyName.value = name.value; copy.hidden = false; copyName.focus(); }));
         if (captured.target.presetId) {
             const remove = tool('删除', async () => { confirm.hidden = false; }, () => deleted); remove.classList.add('sp-api-editor-danger');
-            confirm.append(el('p', 'sp-cfg-hint', `删除「${captured.name}」？共享引用会清理；当前内容 API 已应用的配置保留。`), tool('确认删除', async () => { await actions.remove(captured.target.presetId); if (alive) { deleted = true; remove.disabled = true; confirm.hidden = true; key.placeholder = '原连接已删除，另存请输入 Key'; onSaved(); message('预设已删除，原输入保留；填写 Key 后可另存。'); } }), tool('返回编辑', async () => { confirm.hidden = true; })); tools.append(remove);
+            confirm.append(el('p', 'sp-cfg-hint', `删除「${captured.name}」？引用它的内容 API 将切回主配置，引用它的机械任务或小剧场将跟随内容 API。`), tool('确认删除', async () => { await actions.remove(captured.target.presetId); if (alive) { deleted = true; remove.disabled = true; confirm.hidden = true; key.placeholder = '原连接已删除，另存请输入 Key'; onSaved(); message('预设已删除，原输入保留；填写 Key 后可另存。'); } }), tool('返回编辑', async () => { confirm.hidden = true; })); tools.append(remove);
         }
         form.append(tools, copy, confirm);
     }
@@ -62,9 +88,7 @@ export function openApiPresetEditor({ documentRef: doc = globalThis.document, di
             if (isNew) await actions.create(name.value, read());
             else {
                 if (deleted) throw new Error('原预设已删除，请另存为新连接。');
-                const value = read(), patch = {};
-                for (const field of Object.keys(value)) if (field === 'key' || JSON.stringify(value[field]) !== JSON.stringify(initial[field])) patch[field] = value[field];
-                await actions.save(captured.target, patch, name.value !== captured.name ? name.value : undefined);
+                await actions.save(captured.target, changes(), name.value !== captured.name ? name.value : undefined);
             }
             if (alive) onSaved(); return true;
         } catch (error) { message(error?.message || '保存失败，请重试。', true); throw error; }

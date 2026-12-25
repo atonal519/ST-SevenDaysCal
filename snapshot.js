@@ -59,9 +59,9 @@ function isCurrentWritableFloor(mesId) {
     return false;
 }
 
-function snapshotAnchor(anchor, calendar) {
+function snapshotAnchor(anchor) {
     if (!anchor || !Number.isFinite(+anchor.month) || !Number.isFinite(+anchor.day)) return null;
-    const year = normalizeStoryYear(anchor.year, calendar);
+    const year = normalizeStoryYear(anchor.year);
     const eraLabel = typeof anchor.eraLabel === 'string' ? anchor.eraLabel.trim() : '';
     return { month: +anchor.month, day: +anchor.day, ...(year != null ? { year } : {}), ...(eraLabel ? { eraLabel } : {}) };
 }
@@ -97,7 +97,7 @@ export function writeSnapshot(mesId, snap) {
         point:   snap?.point   || '',
         line:    snap?.line    || '',
         almanac: Array.isArray(snap?.almanac) ? snap.almanac : [],
-        anchor:  snapshotAnchor(snap?.anchor, calendar),
+        anchor:  snapshotAnchor(snap?.anchor),
         pool:    Array.isArray(snap?.pool)   ? snap.pool   : [],
         recall:  Array.isArray(snap?.recall) ? snap.recall : [],
         calendar: JSON.parse(JSON.stringify(calendar)),
@@ -172,7 +172,7 @@ export function readSnapshot(mesId) {
         point:   typeof snap.point === 'string' ? snap.point : '',
         line:    typeof snap.line  === 'string' ? snap.line  : '',
         almanac: Array.isArray(snap.almanac) ? snap.almanac : [],
-        anchor:  snapshotAnchor(snap.anchor, calendar),
+        anchor:  snapshotAnchor(snap.anchor),
         pool:    Array.isArray(snap.pool)   ? snap.pool   : [],
         recall:  Array.isArray(snap.recall) ? snap.recall : [],
         calendar,

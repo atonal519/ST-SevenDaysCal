@@ -1,5 +1,5 @@
 // 纯逻辑任务 owner：不依赖宿主 UI、jQuery 或网络。
-// token 只用于同一操作通道里区分任务替代；revision 仅用于诊断/索引。
+// 同一通道只保留最近的任务。聊天轮次用于区分待办、失败提示和诊断。
 export function createTaskOwnerManager() {
     let nextToken = 0;
     let chatRevision = 0;
@@ -22,13 +22,7 @@ export function createTaskOwnerManager() {
             chatRevision: identity.chatRevision ?? chatRevision,
             view: identity.view ?? null,
             charName: identity.charName ?? null,
-            scheduleRevision: identity.scheduleRevision,
-            targetDate: identity.targetDate,
-            intent: identity.intent ?? null,
-            boundaryEpoch: identity.boundaryEpoch,
             participantIdentity: identity.participantIdentity ?? null,
-            baselineRaw: identity.baselineRaw ?? '',
-            baselineTs: identity.baselineTs ?? null,
             controller: new AbortController(),
             status: 'active',
         };
@@ -39,8 +33,7 @@ export function createTaskOwnerManager() {
     }
 
     function isOwner(owner) {
-        if (!owner || channels.get(owner.channel) !== owner) return false;
-        return true;
+        return !!owner && channels.get(owner.channel) === owner;
     }
 
     function isCurrent(owner) {
@@ -87,13 +80,6 @@ export function createTaskOwnerManager() {
         return true;
     }
 
-    function consumePending(owner) {
-        const item = pending.get(owner?.channel);
-        if (!item || item.owner !== owner || !isOwner(owner)) return null;
-        pending.delete(owner.channel);
-        return item;
-    }
-
     function peekPending(owner) {
         const item = pending.get(owner?.channel);
         return item?.owner === owner ? item : null;
@@ -115,7 +101,6 @@ export function createTaskOwnerManager() {
         invalidateAll,
         finish,
         setPending,
-        consumePending,
         peekPending,
         discardPending,
         nextChatRevision,

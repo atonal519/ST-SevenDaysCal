@@ -1,4 +1,4 @@
-import { normalizeLine, parseLineRow, parseLines, serializeLines } from './schema.js';
+import { parseLineRow, parseLines, serializeLines } from './schema.js';
 import { normalizeEditableText } from '../utils/text-edit.js';
 
 export function editLineDescription(raw, index, value) {
@@ -6,18 +6,26 @@ export function editLineDescription(raw, index, value) {
 }
 
 export function editLineFields(raw, index, values = {}) {
-    const source = String(raw || ''); const open = source.search(/<storylines_widget\b[^>]*>/i); if (open < 0) return { ok: false, reason: 'not-found', raw };
+    const model = parseLines(raw);
+    const identity = model[Number(index)];
+    if (!identity) return { ok: false, reason: 'not-found', raw };
+    const canonical = () => {
+        for (const field of ['desc', 'next']) if (Object.hasOwn(values, field)) identity[field] = normalizeEditableText(values[field]);
+        return { ok: true, raw: serializeLines(model), value: identity.desc };
+    };
+    const source = String(raw || ''); const open = source.search(/<storylines_widget\b[^>]*>/i); if (open < 0) return canonical();
     const openEnd = source.indexOf('>', open) + 1; const close = source.search(/<\/storylines_widget\s*>/i); if (close < openEnd) return { ok: false, reason: 'not-found', raw };
     const prefix = source.slice(0, openEnd); const inner = source.slice(openEnd, close); const suffix = source.slice(close); const eol = inner.includes('\r\n') ? '\r\n' : '\n'; const lines = inner.split(/\r?\n/);
-    const starts = lines.map((line, lineIndex) => /^\s*Line\s*:/i.test(line) ? lineIndex : -1).filter(lineIndex => lineIndex >= 0); const lineIndex = starts[Number(index)]; if (lineIndex == null) return { ok: false, reason: 'not-found', raw };
+    const starts = lines.flatMap((line, i) => /^\s*Line\s*:/i.test(line) && parseLineRow(line).fieldCount >= 6 ? [i] : []);
+    if (starts.length !== model.length || lines.some(line => /^\s*(?:Line|Desc|Next)\s*：/i.test(line))) return canonical();
+    const lineIndex = starts[Number(index)];
     let end = starts[Number(index) + 1] ?? lines.length; const normalized = Object.prototype.hasOwnProperty.call(values, 'desc') ? normalizeEditableText(values.desc) : null; const nextValue = Object.prototype.hasOwnProperty.call(values, 'next') ? normalizeEditableText(values.next) : null; let desc = -1, next = -1;
     for (let i = lineIndex + 1; i < end; i++) { if (/^\s*Desc\s*:/i.test(lines[i])) desc = i; else if (/^\s*Next\s*:/i.test(lines[i])) next = i; }
-    const replace = (at, key, value) => { if (value == null) return; if (at >= 0) { if (value) lines[at] = lines[at].replace(new RegExp(`^(\\s*)${key}\\s*:.*`, 'i'), `$1${key}: ${value}`); else lines.splice(at, 1); } else if (value) lines.splice(next >= 0 ? next : end, 0, `${key}: ${value}`); };
+    const replace = (at, key, value) => { if (value == null) return; if (at >= 0) { if (value) lines[at] = lines[at].replace(new RegExp(`^(\\s*)${key}\\s*:.*`, 'i'), (_, indent) => `${indent}${key}: ${value}`); else lines.splice(at, 1); } else if (value) lines.splice(next >= 0 ? next : end, 0, `${key}: ${value}`); };
     replace(desc, 'Desc', normalized);
     end = lines.findIndex((line, i) => i > lineIndex && /^\s*Line\s*:/i.test(line)); if (end < 0) end = lines.length;
     next = lines.findIndex((line, i) => i > lineIndex && i < end && /^\s*Next\s*:/i.test(line));
     replace(next, 'Next', nextValue);
-    const identity = normalizeLine(parseLineRow(lines[lineIndex]));
     lines[lineIndex] = [`Line: ${identity.name}`, identity.stage, identity.when, identity.agency, identity.stall ? 'true' : 'false', identity.pin ? 'true' : 'false'].join('|');
     return { ok: true, raw: prefix + lines.join(eol) + suffix, value: normalized };
 }

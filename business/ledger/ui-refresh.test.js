@@ -34,10 +34,10 @@ test('刻度 capture local apply survives a refresh exception and does not repea
     const controller = createLedgerCaptureController({
         context, charKey: () => 'character', target: () => null, config: () => ({ url: 'fixture', key: 'fixture' }),
         appendTravel: prompt => prompt, validDate: () => null, floorContext: () => ({ floor: null, date: null }), today: () => ({ month: 1, day: 1 }),
-        ledgerBaselineEmpty: () => true, listEntries: () => [], settings: () => ({ ledgerCaptureEnabled: true, notifyMode: 'off' }),
+        captureState: () => ({ initialized: true, checkpoint: null, ledgerRevision: 'fixture' }), listEntries: () => [], settings: () => ({ ledgerCaptureEnabled: true, notifyMode: 'off' }),
         callApi: async () => { apiCalls++; return 'fixture'; },
-        parseCapture: () => [{ 事由: '归还借书', 类型: '约定待办', 牵扯: ['User'], 标签: ['借书'], 现状: '已约定明日归还。', _sourceToken: 'SET' }],
-        addAtomic: async additions => { writes.push(additions); return additions.map((item, index) => ({ ...item, id: `L${index + 1}` })); },
+        parseCaptureDetailed: () => ({ records: [{ 事由: '归还借书', 类型: '约定待办', 牵扯: ['User'], 标签: ['借书'], 现状: '已约定明日归还。', _sourceToken: 'SET' }], rejected: [], explicitNone: false }),
+        applyAtomic: async ({ additions }) => { writes.push(additions); return { added: additions, patched: [], commitState: 'local-applied' }; },
         refresh: () => { throw new Error('synthetic capture refresh failure'); }, refreshInline: () => {}, render: () => {},
         toast: message => toasts.push(message),
     });

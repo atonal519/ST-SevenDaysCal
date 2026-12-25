@@ -10,9 +10,10 @@ import { createPointController } from '../business/point/controller.js';
 import { createLinesGenerationController } from '../business/lines/controller.js';
 import { createTaskOwnerManager } from '../runtime/task-owner.js';
 import { drawTickets } from '../business/lines/vectors/draw.js';
-import { buildLinesPrompt } from '../business/lines/prompt.js';
+import { applyLineWritingStyle, buildLinesPrompt } from '../business/lines/prompt.js';
 import { buildGenerationMemoryQuery } from '../runtime/generation-context.js';
 import { createSpaceContext } from '../business/space/context.js';
+import { DATE_NUMERAL, _cnToNumber, _CN_MONTH_ALIAS } from '../utils/cn-date.js';
 import { isBuiltinCalendar, normalizeStoryYear } from '../business/calendar/date.js';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -43,11 +44,9 @@ function productionStoryClock() {
     const parserRegion = storySource.slice(begin, finish).replaceAll('export function ', 'function ').replaceAll('export const ', 'const ');
     const defaultCalendar = { kind: 'gregorian' };
     return vm.runInNewContext(`${parserRegion}\n({ bindStoryClock, latestStoryClock })`, {
-        _cnToNumber: () => 0,
-        _CN_MONTH_ALIAS: {},
+        DATE_NUMERAL, _cnToNumber, _CN_MONTH_ALIAS,
         isBuiltinCalendar,
         normalizeStoryYear,
-        normalizeCnDateDigits: value => String(value),
         calendar: defaultCalendar,
         validMonthDay: ({ month, day }) => Number.isInteger(month) && month >= 1 && month <= 12 && Number.isInteger(day) && day >= 1 && day <= 31 ? { month, day } : null,
         validRealDate: () => true,
@@ -64,6 +63,20 @@ function productionStoryClockFormatter(name = 'formatStoryClockMeta') {
     const formatterRegion = uiSource.slice(begin, finish).replaceAll('export function ', 'function ');
     return vm.runInNewContext(`${formatterRegion}\n${name}`, { isBuiltinCalendar });
 }
+
+test('轴显示已解析的原始中文万位日期，古典格式也能表示万位', () => {
+    const text = '重光三万一千二百年三月二十九日';
+    const meta = { valid: true, structured: true, dateText: text, month: 3, day: 29, year: 31200, eraLabel: '重光', weekdayText: '周三', time: '17:25' };
+    assert.equal(productionStoryClockFormatter()(meta), text + ' 周三 17:25');
+    const formatHead = productionStoryClockFormatter('formatStoryClockHeadParts');
+    const parts = formatHead({ anchor: { month: 3, day: 29 }, clockMeta: meta });
+    assert.match(parts.todayHtml, /重光三万一千二百年三月二十九日 周三/);
+    const custom = { kind: 'custom', displayStyle: 'classical', era: '星历' };
+    const customStamp = { ...meta, year: 743, eraLabel: '', day: 8, dateText: '七百四十三年三月初八' };
+    assert.equal(productionStoryClockFormatter()(customStamp, undefined, custom, () => '露月'), '星历七百四十三年露月初八日 周三 17:25');
+    const format = productionStoryClockFormatter('formatCalendarDate');
+    assert.equal(format({ ...meta, year: 30006 }, { displayStyle: 'classical' }, () => '三月'), '重光三万零六年三月廿九日');
+});
 
 test('unconfirmed structured fields display without machine keys and custom fallback keeps its own weekday', () => {
     const formatMeta = productionStoryClockFormatter();
@@ -230,7 +243,7 @@ test('start-only timestamps remain usable and ordinary builders do not enable st
 
 test('point, lines, and outline production generation entries pass the story-time option', async () => {
     const pointStart = source.indexOf('async function generate(ctx, userName, charName, perspective =');
-    const pointEnd = source.indexOf('// ─── World-info entry filter', pointStart);
+    const pointEnd = source.indexOf('async function restoreCurrentCharacterAfterExclusion()', pointStart);
     assert.ok(pointStart >= 0 && pointEnd > pointStart, 'production point generation function exists');
     const pointRegion = source.slice(pointStart, pointEnd);
     let pointOptions;
@@ -244,13 +257,16 @@ test('point, lines, and outline production generation entries pass the story-tim
     await pointGenerate({}, '用户', '角色');
     assert.equal(pointOptions.includeCurrentStoryTime, true);
 
-    const line = source.split('\n').find(value => value.startsWith('        callApi: (prompt, signal, options, identity, contextSnapshot) => callCustomApi('));
-    assert.ok(line, 'production lines callApi adapter exists');
-    const expression = line.trim().slice('callApi: '.length).slice(0, -1);
+    const lineStart = source.indexOf('        callApi: (prompt, signal, options, identity, contextSnapshot) =>');
+    const lineEnd = source.indexOf('\n        missingApi:', lineStart);
+    assert.ok(lineStart >= 0 && lineEnd > lineStart, 'production lines callApi adapter exists');
+    const expression = source.slice(lineStart, lineEnd).trim().slice('callApi: '.length, -1);
+    const linePrompts = [];
+    let model = 'openai/gpt-6-luna';
     const lineOptions = [];
     const lineCallApi = vm.runInNewContext(`(${expression})`, {
-        callCustomApi: (...args) => { lineOptions.push(args.at(-1)); return '<storylines_widget>\nLine: 新线|起线|今天|world|false|false\nTicket: TICKET-1\nDesc: 当前状态\nNext: 下一步\n</storylines_widget>'; },
-        getContext: () => ({}), loadCfg: () => ({}),
+        callCustomApi: (...args) => { linePrompts.push(args[1]); lineOptions.push(args.at(-1)); return '<storylines_widget>\nLine: 新线|起线|今天|world|false|false\nTicket: TICKET-1\nDesc: 当前状态\nNext: 下一步\n</storylines_widget>'; },
+        applyLineWritingStyle, getContext: () => ({}), loadCfg: () => ({ model }),
     });
     const lineController = createLinesGenerationController({
         owners: createTaskOwnerManager(), chatId: () => 'story-time-lines', cacheKey: () => 'story-time-lines',
@@ -260,8 +276,11 @@ test('point, lines, and outline production generation entries pass the story-tim
         runtime: { start() {}, finish() {} },
     });
     assert.equal((await lineController.run()).status, 'updated', 'normal advance reaches the production index adapter');
+    model = 'glm-4.7';
     assert.equal((await lineController.run(false, { reroll: true, module: 'lines' })).status, 'updated', 'reroll reaches the same production index adapter');
     assert.equal(lineOptions.length, 2);
+    assert.match(linePrompts[0], /^line prompt\n\n【事件线行文】禁止防御性措辞/);
+    assert.equal(linePrompts[1], 'line prompt', 'switching to GLM leaves the original prompt intact');
     assert.equal(lineOptions[0].includeCurrentStoryTime, true);
     assert.equal(lineOptions[0].reroll, undefined);
     assert.equal(lineOptions[1].includeCurrentStoryTime, true);
@@ -372,7 +391,7 @@ test('point captures the enabled outline plan for generation and the shared buil
     assert.match((await captureThroughPointEntry('automatic')).outlinePlan, /后续方向/);
 
     const pointStart = source.indexOf('async function generate(ctx, userName, charName, perspective =');
-    const pointEnd = source.indexOf('// ─── World-info entry filter', pointStart);
+    const pointEnd = source.indexOf('async function restoreCurrentCharacterAfterExclusion()', pointStart);
     const pointRegion = source.slice(pointStart, pointEnd);
     let pointOptions;
     const pointGenerate = vm.runInNewContext(`${pointRegion}\ngenerate`, {

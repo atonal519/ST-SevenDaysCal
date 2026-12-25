@@ -1,3 +1,4 @@
+import { daysBetweenCalendarDates } from '../axis/full-ordinal.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { bindStoryClock, parseStoryClock, parseJudgedDate } from '../axis/story-clock.js';
@@ -121,6 +122,21 @@ test('one eligible AI is normal waiting with zero capture or judge requests', as
     assert.equal(h.writes.length, 0);
 });
 
+test('刻度标注和更新采用前一楼的中文万位纪年，保留纪年并排除最新楼', async () => {
+    const stamp = '重光三万一千二百年三月二十九日';
+    const confirmed = { mes: '<!-- SDC-start | date=' + stamp + ' | weekday=周三 | time=11:35 -->'
+        + '已登记<!-- SDC-end | date=' + stamp + ' | weekday=周三 | time=17:25 -->' };
+    const h = setup([confirmed, { is_user: true, mes: '继续' }, ai('最新楼', 1, 31201)], 'F0E');
+    const date = { month: 3, day: 29, year: 31200, eraLabel: '重光' };
+    assert.deepEqual(ledgerFloorDateContext(), { floor: 0, date });
+    h.entry.起始锚 = { 楼层: 0, 历日期: date };
+    assert.equal((await h.capture.run(true)).status, 'updated');
+    assert.deepEqual(h.writes[0].additions[0].起始锚.历日期, date);
+    assert.equal((await h.judge.run(true)).status, 'updated');
+    assert.deepEqual(h.writes[1][0].patch.现状锚, { 楼层: 0, 历日期: date });
+    assert.deepEqual(h.requests.map(args => args[0].chat.length), [1, 1]);
+});
+
 test('year-zero source on floor zero supports capture and updates from the previous AI', async () => {
     const zeroDate = day => ({ month: 1, day, year: 0 });
     const h = setup([ai('ZERO_YEAR_CONFIRMED', 2, 0), { is_user: true, mes: 'NEXT_USER' }, ai('LATEST_EXCLUDED', 1, 1)], 'F0E');
@@ -234,9 +250,58 @@ test('旧日期无法计算时，刻度周期保留锚点且不生成倒计时',
     const old = { year:2024, month:2, day:29 };
     const now = { year:2024, month:3, day:1 };
     const entry = {id:'old',类型:'周期',事由:'旧事',起始锚:{历日期:old},到期锚:{历日期:old}};
-    bindLedgerDate({daysUntil:()=>null});
+    bindLedgerDate({daysUntil:()=>null, daysUntilFull: daysBetweenCalendarDates});
     assert.equal(ledgerDaysSince(entry,now),null);
     assert.equal(ledgerDueInfo(entry,now),null);
     assert.doesNotMatch(fmtLedgerForJudge(entry,now),/Infinity|今天到期|已过期|还有/u);
     assert.deepEqual(entry.到期锚.历日期,old);
+});
+
+test('同名独立事项可新增，只有真实目标 ID 更新已有事项', () => {
+    const old = { id: 'L1', 事由: '伤口', 类型: '持续状态', 牵扯: ['甲'], 起始锚: { 楼层: 1, 历日期: date(1) } };
+    const other = { ...old, id: undefined, 牵扯: ['乙'], _sourceToken: 'F1S' };
+    const sourceMap = new Map([['F1S', { date: date(1), signature: '伤口', floor: 1 }]]);
+    const capture = (item, status) => planLedgerCapture({ entries: [{ ...old, 状态: status }], candidates: [item], sourceMap, captureFloor: 2 });
+    for (const status of ['活跃', '已了结']) {
+        assert.equal(capture(other, status).additions.length, 1);
+        assert.equal(capture(other, status).patches.length, 0);
+    }
+    assert.equal(capture({ ...other, _targetId: 'L1' }).patches[0].id, 'L1');
+    assert.deepEqual(capture({ ...other, _targetId: 'L999' }), { additions: [], patches: [] });
+});
+
+test('跨年计算沿固定月表，倒叙不冒充已经过一年；同源日期更正同步纪年', () => {
+    bindLedgerDate({ daysUntilFull: daysBetweenCalendarDates, floor: () => Infinity });
+    const start = { year: 2024, month: 1, day: 1 };
+    const entry = { id: 'L1', 类型: '周期', 起始锚: { 历日期: start, 楼层: 1, 来源指纹: 'same' }, 到期锚: { 历日期: start } };
+    const next = { ...start, year: 2025 };
+    assert.equal(ledgerDaysSince(entry, next), 365);
+    assert.equal(ledgerDaysSince(entry, { year: 2023, month: 12, day: 31 }), null);
+    assert.deepEqual(ledgerDueInfo(entry, next), { 天数: 365, 过期: true });
+    const checked = reconcileLedgerEntries([entry], [{ fingerprint: 'same', floor: 1, date: next }], 3);
+    assert.equal(checked.entries[0].起始锚.历日期.year, 2025);
+    assert.equal(checked.summary.changed, true);
+});
+
+test('长历史先写入设定，未溯源完的事项保留进度且仅刷新一次', async () => {
+    const h = setup(Array.from({ length: 9 }, (_, i) => ai('正文' + i, i + 1)));
+    const state = { initialized: false, checkpoint: null, ledgerRevision: 'r' };
+    let calls = 0, refresh = 0, inline = 0;
+    const capture = createLedgerCaptureController({
+        context: () => h.ctx, config: () => ({ url: 'fixture', key: 'fixture' }),
+        charKey: () => 'fixture', target: () => null, captureState: () => state,
+        settings: () => h.settings, confirm: async () => true, listEntries: () => [],
+        parseCaptureDetailed: parseLedgerCaptureDetailed,
+        callApi: async () => ++calls === 1 ? '旧伤｜持续状态｜甲｜旧伤｜仍在休养。｜｜｜SET\n约定｜约定待办｜甲｜约定｜周日还书。｜｜｜F1E' : '无',
+        applyAtomic: async plan => {
+            state.checkpoint = plan.metaPatch.checkpoint;
+            return { added: plan.additions, patched: plan.patches, commitState: 'local-applied' };
+        },
+        refresh: () => { refresh++; }, refreshInline: () => { inline++; },
+    });
+    const result = await capture.run(true);
+    assert.equal(result.status, 'needs-confirmation');
+    assert.equal(result.added, 1);
+    assert.equal(state.checkpoint.candidates.length, 1);
+    assert.deepEqual([calls, refresh, inline], [3, 1, 1]);
 });

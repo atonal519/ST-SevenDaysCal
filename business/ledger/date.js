@@ -19,6 +19,10 @@ export function ledgerDaysSince(entry, today = deps.today(), maxFloor = deps.flo
     if (!today || !ledgerEntryWithinCutoff(entry, maxFloor)) return null;
     const a = entry?.起始锚?.历日期;
     if (!a || !Number.isFinite(+a.month) || !Number.isFinite(+a.day)) return null;
+    if (hasYear(a.year) && hasYear(today.year)) {
+        const elapsed = deps.daysUntilFull?.(a, today);
+        return Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : null;
+    }
     return deps.daysUntil(today.month, today.day, a);
 }
 
@@ -27,9 +31,9 @@ export function ledgerDueInfo(entry, today = deps.today(), maxFloor = deps.floor
     const d = entry?.到期锚?.历日期;
     if (!d || !Number.isFinite(+d.month) || !Number.isFinite(+d.day)) return null;
     // 一次性事项没有年份/周期时无法判断它属于哪一轮，保持 unknown，禁止猜未来或过期；
-    // 周期事项则按历法差值计算下一次正向发生日。
+    // 已给出完整到期日的周期事项也按这一次的日期判断。
     if (entry?.类型 !== '周期' && entry?.周期长度 == null && (!hasYear(d.year) || !hasYear(today?.year))) return null;
-    if (entry?.类型 !== '周期' && hasYear(d.year) && hasYear(today?.year)) {
+    if (hasYear(d.year) && hasYear(today?.year)) {
         if (typeof deps.daysUntilFull !== 'function') return null;
         const delta = deps.daysUntilFull(today, d);
         if (!Number.isFinite(delta)) return null;

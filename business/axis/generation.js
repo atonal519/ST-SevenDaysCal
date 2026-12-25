@@ -35,7 +35,6 @@ export function createAxisGenerationController(env = {}) {
                 : { fullMemory: true, noAlmanac: true, reroll: true, module: 'almanac', diagnosticModule: 'axis-generation', diagnosticSink: diagnostic.sink };
             if (axisState.almanacAbortController !== ctrl) return cancelOwned();
             const raw = await env.callApi(chat, prompt, cfg, userName, charName, ctrl.signal, 3, apiOptions);
-            if (axisState.almanacAbortController !== ctrl) return { status: 'cancelled' };
             if (axisState.almanacAbortController !== ctrl) return cancelOwned();
             if (!env.validate?.(raw)) throw diagnostic.rejected(makeDiagnosticError('parse', { phase: 'parse' }), { phase: 'parse', reasonCode: 'almanac-widget-missing' });
             const parsed = env.parse?.(raw) || [];

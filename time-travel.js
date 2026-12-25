@@ -74,7 +74,7 @@ function cleanDate(value) {
     const month = Number(value?.month);
     const day = Number(value?.day);
     if (!Number.isInteger(month) || month < 1 || !Number.isInteger(day) || day < 1) return null;
-    return { month, day };
+    return { month, day, ...(Number.isInteger(value.year) ? { year: value.year } : {}), ...(value.eraLabel ? { eraLabel: value.eraLabel } : {}) };
 }
 
 export function sameMonthDay(a, b) {
@@ -87,8 +87,10 @@ export function formatTravelDate(date, calendar) {
     const md = cleanDate(date);
     if (!md) return '';
     const name = String(calendar?.months?.[md.month - 1]?.name || `${md.month}月`).trim() || `${md.month}月`;
-    const month = name === `${md.month}月` ? name : `${name}（第${md.month}月）`;
-    return `${month}${md.day}日`;
+    const repeated = calendar?.months?.some((item, i) => i !== md.month - 1 && item.name?.trim() === name);
+    const month = repeated ? '第' + md.month + '月' : name === `${md.month}月` ? name : `${name}（第${md.month}月）`;
+    const year = md.year == null ? '' : (md.eraLabel || '') + md.year + '年';
+    return `${year}${month}${md.day}日`;
 }
 
 // 纪念日的跨月、跨年覆盖与区间位置仍由历模块提供的既有算法判断；本模块只整理正文需要的字段。

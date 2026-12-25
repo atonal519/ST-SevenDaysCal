@@ -1,9 +1,7 @@
-// utils/format.js — 格式化、图标与脱敏纯函数。
+// utils/format.js — 天气文本和图标。
 import { icon } from './icons.js';
 import { escapeHtml } from './dom.js';
 
-
-export function maskKey(k) { return k.length <= 8 ? '•'.repeat(k.length) : '•'.repeat(k.length - 4) + k.slice(-4); }
 
 export function weatherGlyph(weather) {
     const w = String(weather || '');

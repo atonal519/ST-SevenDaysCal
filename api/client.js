@@ -221,8 +221,6 @@ async function postChatCompletionCore({ cfg, messages, temperature, signal: inpu
     const diagnosticMessages = redactDiagnosticImages ? messages.map(message => Array.isArray(message.content)
         ? { ...message, content: message.content.map(part => part?.type === 'image_url' ? { type: 'text', text: '【头像图像未写入诊断】' } : part) }
         : message) : messages;
-    // 调试面板「🐛 AI 输入」的数据源：记在共用提示词注入之后，展示真实请求。
-    _bridge.setLastDebugPayload({ model: cfg.model || 'gpt-4o-mini', messages: diagnosticMessages });
     const body = {
         chat_completion_source: 'openai',
         reverse_proxy         : normalizeApiUrl(cfg.url),
@@ -259,6 +257,8 @@ async function postChatCompletionCore({ cfg, messages, temperature, signal: inpu
     }
     // TT uses the generation type to keep internal requests out of the main chat's reply handling.
     if (globalThis.__TAURITAVERN__?.abiVersion >= 1) body.type = 'quiet';
+    const effective = { ...body, ...additional };
+    const outputLimit = effective.max_completion_tokens ?? effective.max_tokens ?? null;
     recordDiagnosticAttempt({
         requestId: diagnosticTraceBase?.requestId,
         module: diagnosticTraceBase?.module || 'api',
@@ -266,14 +266,13 @@ async function postChatCompletionCore({ cfg, messages, temperature, signal: inpu
         messages: diagnosticMessages,
         parameters: {
             stream: body.stream === true,
-            ...(Object.hasOwn(body, 'max_tokens') ? { maxTokens: body.max_tokens } : {}),
-            ...(Object.hasOwn(body, 'temperature') ? { temperature: body.temperature } : {}),
-            ...(Object.hasOwn(body, 'presence_penalty') ? { presencePenalty: body.presence_penalty } : {}),
-            ...(Object.hasOwn(body, 'frequency_penalty') ? { frequencyPenalty: body.frequency_penalty } : {}),
+            ...(outputLimit != null ? { maxTokens: outputLimit } : {}),
+            ...(Object.hasOwn(effective, 'temperature') ? { temperature: effective.temperature } : {}),
+            ...(Object.hasOwn(effective, 'presence_penalty') ? { presencePenalty: effective.presence_penalty } : {}),
+            ...(Object.hasOwn(effective, 'frequency_penalty') ? { frequencyPenalty: effective.frequency_penalty } : {}),
         },
     });
-    // 构画不指定输出上限；上游可能仍有自己的硬限制或默认长度。
-    _bridge.setLastDebugPayload({ model: cfg.model || 'gpt-4o-mini', messages: diagnosticMessages, outputLimit: null, outputLimitOmitted: true });
+    _bridge.setLastDebugPayload({ model: cfg.model || 'gpt-4o-mini', messages: diagnosticMessages, outputLimit, outputLimitOmitted: outputLimit == null });
 
     // 全生命周期超时：内部 AbortController 同时受外部 signal 与定时器控制，
     // 覆盖建连 + 非流式 JSON 读取 + 流式 SSE 读取。超时转成明确报错而非静默卡死。

@@ -1,7 +1,7 @@
 import { outlineBaseline, outlineCursor, parseOutline, clampOutlineCursor, sameOutlineBaseline } from './schema.js';
 
-export function createOutlineRepository({ captureIdentity, isCurrent, readStore, writeStore, writeStoreConfirmed, removeStore } = {}) {
-    const current = target => !!target && isCurrent?.(target);
+export function createOutlineRepository({ captureIdentity, readStore, writeStore, writeStoreConfirmed, removeStore } = {}) {
+    const current = target => !!target?.outlineKey;
     const keyFor = target => target?.outlineKey;
     const readKind = target => current(target) ? readStore?.(keyFor(target)) ?? null : null;
     const writeKind = (target, value) => current(target) && !!writeStore?.(keyFor(target), value);

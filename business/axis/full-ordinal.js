@@ -2,7 +2,7 @@
 import { calendarDate, normalizeStoryYear, ordinalOf, yearLength } from '../calendar/date.js';
 
 export function calendarDayOrdinal(date, cal) {
-    const year = normalizeStoryYear(date?.year, cal);
+    const year = normalizeStoryYear(date?.year);
     if (year == null) return null;
     const ordinal = ordinalOf(calendarDate(year, date.month, date.day), cal);
     return ordinal == null ? null : year * yearLength(cal) + ordinal - 1;

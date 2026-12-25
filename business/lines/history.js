@@ -15,10 +15,13 @@ export function selectVisibleChatHistory(messages = [], historyLimit = 3, { excl
         isVisibleText(message) && !message.is_user
         && !(excludedAssistant && mesId === Number(excludedAssistant.mesId) && String(message.mes ?? '') === String(excludedAssistant.text ?? ''));
     if (!includePlayers) {
-        return all.map((message, mesId) => ({ message, mesId }))
-            .filter(({ message, mesId }) => isEligibleAssistant(message, mesId))
-            .slice(-quota)
-            .map(({ message, mesId }) => mapMessage(message, mesId));
+        const recent = [];
+        for (let id = all.length - 1; id >= 0 && recent.length < quota; id--) {
+            if (!isEligibleAssistant(all[id], id)) continue;
+            const mapped = mapMessage(all[id], id);
+            if (mapped != null) recent.push(mapped);
+        }
+        return recent.reverse();
     }
 
     // A message removed by the caller's sanitizer cannot occupy an assistant slot or split a turn.

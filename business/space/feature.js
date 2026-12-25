@@ -1,6 +1,6 @@
 import { createSpaceChat } from './chat.js';
 import { createSpaceContext } from './context.js';
-import { createSpaceIdentity, sameSpaceIdentity } from './identity.js';
+import { createSpaceIdentity } from './identity.js';
 import { getSpaceChatPlaceholder } from './prompts.js';
 import { createSpaceRenderer } from './render.js';
 import { createSpaceRepository } from './repository.js';
@@ -16,16 +16,14 @@ export function createSpaceFeature(env = {}) {
         chatRevision,
         historyKey: env.keyDesc?.('space-chat', 'user', ''),
     });
-    const isCurrent = target => sameSpaceIdentity(target, captureIdentity());
     const repository = createSpaceRepository({
         captureIdentity,
-        isCurrent,
         readStore: env.readStore,
         writeStore: env.writeStore,
     });
     const context = createSpaceContext(env.contextEnv);
     const renderer = createSpaceRenderer(env.renderEnv);
-    const ui = createSpaceUi({ ...env.ui, widgetParsers: env.renderEnv, captureIdentity, isCurrentIdentity: isCurrent,
+    const ui = createSpaceUi({ ...env.ui, widgetParsers: env.renderEnv,
         onPageChanged: () => renderFailure(),
         onPageClosed: pageId => { failureNotes.clear('space-chat', failureKey(repository.capture(), pageId)); renderFailure(); },
     });

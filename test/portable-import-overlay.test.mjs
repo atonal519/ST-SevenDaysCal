@@ -1,10 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-
-const source = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-const start = source.indexOf('let activePortableImportOverlayClose = null;');
-const end = source.indexOf('async function commitPortableImport(', start);
+import { createPortableImportOverlay } from '../ui/portable-chat.js';
 
 function harness() {
     const nodes = [];
@@ -25,7 +21,9 @@ function harness() {
         addEventListener: (name, handler) => listeners.set(name, handler),
         removeEventListener: (name, handler) => { if (listeners.get(name) === handler) listeners.delete(name); },
     };
-    const mount = Function('document', 'getSettings', 'currentTheme', 'STYLESHEET_URL', source.slice(start, end) + '\nreturn mountPortableImportOverlay;')(document, () => ({ themeMode: 'day' }), 'day', 'style.css?v=overlay-test');
+    const { mountPortableImportOverlay: mount } = createPortableImportOverlay({
+        document, stylesheetUrl: 'style.css?v=overlay-test', themeClass: () => 'sp-day sp-forced-day',
+    });
     return { mount, nodes, listeners };
 }
 

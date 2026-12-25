@@ -1,4 +1,4 @@
-import { _cnToNumber, _CN_MONTH_ALIAS, normalizeCnDateDigits } from '../../utils/cn-date.js';
+import { _cnToNumber, _CN_MONTH_ALIAS, DATE_NUMERAL } from '../../utils/cn-date.js';
 import { isBuiltinCalendar, normalizeStoryYear } from '../calendar/date.js';
 const CLOCK_NAMESPACES = Object.freeze(['SDC', 'QQJ', 'myknots']);
 let deps = { loadCalendar: () => null, validMonthDay: () => null, monthDayFromKey: () => null, extractDay: () => null, cnToNumber: () => 0, monthAlias: {}, explicitWeekdayDate: () => null, context: () => null };
@@ -11,20 +11,14 @@ function parseStoryWeekday(text) {
     if (m[1]) return ({ 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 0, 天: 0 })[m[1]];
     return ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'].indexOf(m[2].toLowerCase());
 }
-const STORY_NUMERAL = '[0-9０-９零〇一二两兩三四五六七八九十百千廿卄卅卌壹贰貳叁參叄肆伍陆陸柒捌玖拾佰仟万萬亿億]+';
-const STORY_DIGITS = /^[0-9零〇一二两兩三四五六七八九壹贰貳叁參叄肆伍陆陸柒捌玖]+$/;
 const escapePattern = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 function storyNumber(value) {
-    const token = normalizeCnDateDigits(value).trim().replace(/^初/, '');
-    if (/^\d+$/.test(token)) return Number(token);
-    // 数字只在年月日词元里归一；纪年标签和正式月名保持原文。
-    if (STORY_DIGITS.test(token)) return Number([...token].map(ch => /\d/.test(ch) ? ch : _cnToNumber(ch)).join(''));
-    return _cnToNumber(token);
+    return _cnToNumber(String(value).trim().replace(/^初/, ''));
 }
 function storyYear(value, calendar, structured) {
     const text = String(value).trim();
     const labels = [...new Set([calendar?.title, calendar?.era].map(x => String(x || '').trim()).filter(Boolean))].sort((a, b) => b.length - a.length);
-    const numberPattern = new RegExp(`^(?:元|${STORY_NUMERAL})$`);
+    const numberPattern = new RegExp(`^(?:元|${DATE_NUMERAL})$`);
     let eraLabel = ''; let number = text; let explicit = false;
     const known = labels.find(label => text.startsWith(label) && numberPattern.test(text.slice(label.length).trim()));
     if (known) { eraLabel = known; number = text.slice(known.length).trim(); }
@@ -32,7 +26,7 @@ function storyYear(value, calendar, structured) {
         const bracket = /^【([^】]+)】\s*(.*)$/.exec(text);
         if (bracket) { eraLabel = bracket[1]; number = bracket[2]; explicit = true; }
         else {
-            const parts = new RegExp(`^(.*?)(元|${STORY_NUMERAL})$`).exec(text);
+            const parts = new RegExp(`^(.*?)(元|${DATE_NUMERAL})$`).exec(text);
             if (!parts) return null;
             eraLabel = parts[1].trim(); number = parts[2];
         }
@@ -43,29 +37,30 @@ function storyYear(value, calendar, structured) {
         if (/^(?:截至|来到|來到|后来|後來|我们|我們|此时|此時|时至|時至)$/.test(eraLabel)) return null;
         if (!/^[\u3400-\u9fff]{2}$/.test(eraLabel)) return null;
     }
-    const year = normalizeStoryYear(storyNumber(number), calendar);
+    const year = normalizeStoryYear(storyNumber(number));
     if (year == null) return null;
     return { year, eraLabel };
 }
-function parseStoryDate(text, calendarOverride = null, { structured = false } = {}) {
+function parseStoryDateMatch(text, calendarOverride = null, { structured = false } = {}) {
     if (calendarOverride?.resolved === false) return null;
     const s = String(text || '').trim();
     const calendar = calendarOverride?.resolved === true ? calendarOverride.calendar : calendarOverride || deps.loadCalendar();
     if (!s || /<\/?bbs_end\s*>/i.test(s)) return null;
     const descriptors = (calendar?.months || []).map((month, index) => ({ index, name: String(month?.name || '').trim() })).filter(x => x.name).sort((a, b) => b.name.length - a.name.length);
     // 正式月名是当前历法的原子词元，优先于“四月”等数字月别名。
-    const monthPattern = [...descriptors.map(x => escapePattern(x.name)), `(?:正|冬|腊|臘|${STORY_NUMERAL})\\s*月`].join('|');
+    const monthPattern = [...descriptors.map(x => escapePattern(x.name)), `(?:第\\s*)?(?:正|冬|腊|臘|${DATE_NUMERAL})\\s*月`].join('|');
     const end = structured ? '\\s*$' : '(?=$|[Tt\\s|｜,，]|周|週|星期|礼拜|禮拜)';
-    const chinese = new RegExp(`^(?:([^\\n|｜,，;；]+?)\\s*年\\s*)?(${monthPattern})\\s*(?:第\\s*)?(初?${STORY_NUMERAL})\\s*日?${end}`);
+    const chinese = new RegExp(`^(?:([^\\n|｜,，;；]+?)\\s*年\\s*)?(${monthPattern})\\s*(?:第\\s*)?(初?${DATE_NUMERAL})\\s*日?${end}`);
     const digits = '[0-9０-９]';
-    const yearWidth = structured ? '+' : isBuiltinCalendar(calendar) ? '{4}' : '{4,5}';
+    const yearWidth = structured ? '+' : '{4,5}';
     const numeric = new RegExp(`^(?:(${digits}${yearWidth})\\s*[-/.]\\s*)?(${digits}{1,2})\\s*[-/.]\\s*(${digits}{1,2})(?:[Tt]\\d{1,2}:\\d{2}(?::\\d{2})?(?:[Zz]|[+-]\\d{2}:?\\d{2})?)?${end}`);
-    const validate = (month, day, yearPart = null) => {
-        const md = deps.validMonthDay({ month, day }, calendar); if (!md) return null;
-        return { ...md, ...(yearPart ? { year: yearPart.year } : {}), ...(yearPart?.eraLabel ? { eraLabel: yearPart.eraLabel } : {}) };
-    };
     const parseCandidate = candidate => {
         let match = numeric.exec(candidate);
+        const validate = (month, day, yearPart) => {
+            const md = deps.validMonthDay({ month, day }, calendar); if (!md) return null;
+            const date = { ...md, ...(yearPart ? { year: yearPart.year } : {}), ...(yearPart?.eraLabel ? { eraLabel: yearPart.eraLabel } : {}) };
+            return { date, dateText: match[0].trim() };
+        };
         if (match) {
             const year = match[1] == null ? null : storyYear(match[1], calendar, structured);
             if (match[1] != null && !year) return null;
@@ -74,8 +69,13 @@ function parseStoryDate(text, calendarOverride = null, { structured = false } = 
         match = chinese.exec(candidate); if (!match) return undefined;
         const year = match[1] == null ? null : storyYear(match[1], calendar, structured);
         if (match[1] != null && !year) return year;
-        const formalMonth = descriptors.find(x => x.name === match[2]);
-        const monthWord = match[2].replace(/\s*月$/, '');
+        const matching = descriptors.filter(x => x.name === match[2]);
+        if (matching.length > 1) {
+            const dates = matching.map(x => validate(x.index + 1, storyNumber(match[3]), year)).filter(Boolean);
+            return dates.length === 1 ? dates[0] : null;
+        }
+        const formalMonth = matching[0];
+        const monthWord = match[2].replace(/^第\s*/, '').replace(/\s*月$/, '');
         const month = formalMonth ? formalMonth.index + 1 : (_CN_MONTH_ALIAS[monthWord] ?? storyNumber(monthWord));
         return validate(month, storyNumber(match[3]), year);
     };
@@ -91,7 +91,7 @@ function parseStoryDate(text, calendarOverride = null, { structured = false } = 
 function parseStoryTime(raw, { structured = false } = {}) {
     const value = String(raw || '').trim();
     if (!value) return null;
-    const dateLike = /\d{1,4}\s*[-/.]\s*\d{1,2}\s*[-/.]\s*\d{1,2}/;
+    const dateLike = /\d{1,5}\s*[-/.]\s*\d{1,2}\s*[-/.]\s*\d{1,2}/;
     const offsetOnly = /(?:UTC|GMT)?\s*[+-]\s*\d{1,2}\s*[:：]\s*\d{2}/i;
     const weekdayToken = '(?:周|週|星期|礼拜|禮拜)[一二三四五六日天]|(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday)';
     const clockPattern = '(\\d{1,2})\\s*[:：]\\s*(\\d{2})(?:\\s*[:：]\\s*(\\d{2}))?';
@@ -117,7 +117,7 @@ function parseStoryTime(raw, { structured = false } = {}) {
         if (/[：:]\s*\d|\d{1,2}\s*时\s*\d|\d/.test(value)) return null;
         return value;
     }
-    const iso = new RegExp(`\\d{4}\\s*[-/.]\\s*\\d{1,2}\\s*[-/.]\\s*\\d{1,2}\\s*[Tt]\\s*${clockPattern}(?:\\s*[Zz]|\\s*[+-]\\s*\\d{1,2}\\s*[:：]\\s*\\d{2})?`).exec(value);
+    const iso = new RegExp(`\\d{4,5}\\s*[-/.]\\s*\\d{1,2}\\s*[-/.]\\s*\\d{1,2}\\s*[Tt]\\s*${clockPattern}(?:\\s*[Zz]|\\s*[+-]\\s*\\d{1,2}\\s*[:：]\\s*\\d{2})?`).exec(value);
     // ISO 的 Z/偏移属于完整日期时间的一部分；仅有 +08:00/UTC+08:00
     // 仍由 offsetOnly 安全闸拒绝，避免把时区当成剧情时刻。
     if (iso) return readClock(iso);
@@ -142,7 +142,8 @@ function parseStoryClockMetaValue(raw, calendarOverride = null) {
     const structuredWeekday = field('weekday|星期');
     const structuredTime = field('time');
     const structured = /(?:^|[|｜,，;；\n])\s*(?:date|weekday|星期|time)\s*[=＝:]/i.test(value);
-    const date = structured ? (structuredDate ? parseStoryDate(structuredDate, calendarOverride, { structured: true }) : null) : parseStoryDate(value, calendarOverride);
+    const parsed = parseStoryDateMatch(structured ? structuredDate : value, calendarOverride, { structured });
+    const date = parsed?.date ?? null;
     const weekdayIndex = /^[一二三四五六日天]$/.test(String(structuredWeekday || '').trim())
         ? ({ 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 0, 天: 0 })[String(structuredWeekday).trim()]
         : structured && !/^(?:(?:周|週|星期|礼拜|禮拜)\s*[一二三四五六日天]|sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i.test(structuredWeekday || '') ? null : parseStoryWeekday(structured ? structuredWeekday : value);
@@ -150,7 +151,7 @@ function parseStoryClockMetaValue(raw, calendarOverride = null) {
     const dirtyStructuredTime = structuredTime && /(?:^|\s)[^=＝:|｜,，;；\n]+\s*(?:[=＝]|:(?=\s*[^\d]))/.test(structuredTime);
     const time = dirtyStructuredTime || structured && !structuredTime || /^(?:未知|未明确|未明|不详)$/.test(structuredTime || '') ? null : parseStoryTime(structuredTime || value, { structured: !!structuredTime });
     const weekdayUnknown = /^(?:未知|未明确|未明|不详)$/.test(structuredWeekday || '');
-    return { raw: value, structured, dateText: structuredDate ?? null, date, month: date?.month ?? null, day: date?.day ?? null, year: date?.year ?? null, eraLabel: date?.eraLabel ?? null, weekdayIndex, weekdayText, time: time || null, valid: !!date, complete: !!date && (weekdayIndex != null || weekdayUnknown) && !!time };
+    return { raw: value, structured, dateText: structuredDate ?? parsed?.dateText ?? null, date, month: date?.month ?? null, day: date?.day ?? null, year: date?.year ?? null, eraLabel: date?.eraLabel ?? null, weekdayIndex, weekdayText, time: time || null, valid: !!date, complete: !!date && (weekdayIndex != null || weekdayUnknown) && !!time };
 }
 // Literal format examples contain no time metadata; leave real incomplete/duplicate markers visible to validation.
 const CLOCK_TEMPLATE_VALUE = /^\s*[|｜]?\s*date\s*[=＝:]\s*(?:…+|\.{3})\s*[|｜]\s*weekday\s*[=＝:]\s*(?:周x|…+|\.{3})\s*[|｜]\s*time\s*[=＝:]\s*(?:…+|\.{3})\s*$/i;
@@ -348,18 +349,18 @@ export function parseJudgedDate(answer, calendarOverride = null) {
     const text = String(answer || '').trim(); if (!text || /未知|无法|不确定|不清楚|没有|无明确/.test(text)) return null;
     if (calendarOverride?.resolved === false) return null;
     const calendar = calendarOverride?.resolved === true ? calendarOverride.calendar : calendarOverride || deps.loadCalendar();
-    const shared = parseStoryDate(text, calendar);
+    const shared = parseStoryDateMatch(text, calendar)?.date;
     if (shared) return shared;
     // 含“年…月”的完整纪年却未通过严格结构解析时，不得退化成无年月日，
     // 否则自然语言前缀或越界年份会被误认作普通月日。
     if (/(?:年\s*[^\n|｜,，]{0,12}?月\s*[^\n|｜,，]{0,8}?日?)/.test(text)) return null;
-    let match = text.match(/第?\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日?/);
-    if (match) { const value = deps.validMonthDay({ month: +match[1], day: +match[2] }, calendar); if (value) return value; }
+    const match = text.match(/第?\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日?/);
+    if (match) return parseStoryDateMatch(match[0].trim(), calendar, { structured: true })?.date ?? null;
     if (!isBuiltinCalendar(calendar)) for (let i = 0; i < (calendar?.months?.length ?? 0); i++) {
         const name = String(calendar.months[i].name || '').trim(); if (!name) continue;
         const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const found = text.match(new RegExp(escaped + '\\s*(?:第\\s*)?(初[零〇一二两兩三四五六七八九十廿卅壹贰貳叁參叄肆伍陆陸柒捌玖拾]|[零〇一二两兩三四五六七八九十廿卅壹贰貳叁參叄肆伍陆陸柒捌玖拾]+|\\d{1,2})\\s*日?'));
-        if (found) { const cnNumber = deps.cnToNumber || _cnToNumber; const day = /^\d+$/.test(found[1]) ? +found[1] : (found[1].startsWith('初') ? cnNumber(found[1].slice(1)) : cnNumber(found[1])); const value = deps.validMonthDay({ month: i + 1, day }, calendar); if (value) return value; }
+        if (found) return parseStoryDateMatch(found[0].trim(), calendar, { structured: true })?.date ?? null;
     }
     const cn = text.match(/(正|冬|腊|[零〇一二两兩三四五六七八九十廿卅壹贰貳叁參肆伍陆陸柒捌玖拾]+)\s*月\s*(初[零〇一二两兩三四五六七八九十廿卅壹贰貳參叄肆伍陆陸柒捌玖拾]|[零〇一二两兩三四五六七八九十廿卅壹贰貳參叄肆伍陆陸柒捌玖拾]+)\s*日?/);
     if (cn) { const cnNumber = deps.cnToNumber || _cnToNumber; const month = cn[1] in deps.monthAlias ? deps.monthAlias[cn[1]] : cnNumber(cn[1]); const day = cn[2].startsWith('初') ? cnNumber(cn[2].slice(1)) : cnNumber(cn[2]); const value = deps.validMonthDay({ month, day }, calendar); if (value) return value; }

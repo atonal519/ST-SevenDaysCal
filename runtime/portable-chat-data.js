@@ -1,6 +1,9 @@
 import { decodeStoreEntry } from './store-codec.js';
 import { normalizeSpaceHistory } from '../business/space/schema.js';
-import { normalizeOutlineResponse } from '../business/outline/schema.js';
+import { parseCalendar } from '../business/point/parse.js';
+import { parseLines } from '../business/lines/schema.js';
+import { normalizeTheaterPiece } from '../business/theater/schema.js';
+import { parseOutline } from '../business/outline/schema.js';
 
 export const PORTABLE_CHAT_FORMAT = 'st-sevendayscal-portable';
 export const PORTABLE_CHAT_VERSION = 1;
@@ -18,8 +21,6 @@ export const PORTABLE_MODULES = Object.freeze([
 const MODULE_IDS = new Set(PORTABLE_MODULES.map(item => item.id));
 const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
-const SPACE_WIDGET_RX = /<(?:schedule_widget|line_widget|almanac_widget|era_widget|outline_widget)\b[\s\S]*?<\/(?:schedule_widget|line_widget|almanac_widget|era_widget|outline_widget)\s*>/i;
-const PERSISTENT_ROOT_KEYS = Object.freeze(['sp-store', 'sp-memory', 'sp-theater', 'sp-ledger']);
 
 const KEY_MATCHERS = Object.freeze({
     points: key => key === 'schedule-user' || key.startsWith('schedule-char-') || key === 'daily-menu-user' || key === 'wardrobe-user' || key === 'charnames-recent' || key === 'char-pins',
@@ -35,39 +36,6 @@ const ARRAY_ENTRY_KEYS = Object.freeze({
 
 function fail(reason, message) {
     return { ok: false, reason, message };
-}
-
-function exactKeys(value, expected) {
-    return isObject(value) && Object.keys(value).length === expected.length && expected.every(key => Object.prototype.hasOwnProperty.call(value, key));
-}
-
-function isDefaultPersistentRoot(key, value) {
-    if (value === undefined) return true;
-    if (key === 'sp-store') {
-        return exactKeys(value, ['version', 'data']) && value.version === 1 && isObject(value.data) && Object.keys(value.data).length === 0;
-    }
-    if (key === 'sp-memory') {
-        const system = value?.system;
-        return exactKeys(value, ['version', 'L0', 'L1', 'failed', 'system'])
-            && value.version === 3
-            && isObject(value.L0) && Object.keys(value.L0).length === 0
-            && Array.isArray(value.L1) && value.L1.length === 0
-            && isObject(value.failed) && Object.keys(value.failed).length === 0
-            && exactKeys(system, ['paused', 'consecutiveFails', 'lastError'])
-            && system.paused === false && system.consecutiveFails === 0 && system.lastError === null;
-    }
-    if (key === 'sp-theater') {
-        return exactKeys(value, ['version', 'saved']) && value.version === 1 && Array.isArray(value.saved) && value.saved.length === 0;
-    }
-    if (key === 'sp-ledger') {
-        return exactKeys(value, ['version', 'entries', 'seq']) && value.version === 1 && Array.isArray(value.entries) && value.entries.length === 0 && value.seq === 0;
-    }
-    return false;
-}
-
-export function persistentChatRootsAreBlank(roots = {}) {
-    if (!isObject(roots)) return false;
-    return PERSISTENT_ROOT_KEYS.every(key => isDefaultPersistentRoot(key, roots[key]));
 }
 
 function moduleHasContent(id, value) {
@@ -90,14 +58,16 @@ function moduleHasContent(id, value) {
     });
 }
 
-function stripSpaceLocalReferences(value) {
-    for (const message of normalizeSpaceHistory(value)) {
-        delete message.coordinateNote;
-        delete message.qqjEvidence;
-        delete message.qqjEvidenceRef;
-        delete message.worldInfoReferences;
-    }
-    return value;
+// 便携对话只携带可见消息和渲染卡片所需的类型，不携带源聊天的编辑依据。
+function portableSpace(value, readOnly = false) {
+    const messages = normalizeSpaceHistory(value).map(({ role, content, pageId, expectedWidgetKind, allowedWidgetKinds }) => ({
+        role, content,
+        ...(pageId ? { pageId } : {}),
+        ...(expectedWidgetKind ? { expectedWidgetKind } : {}),
+        ...(Array.isArray(allowedWidgetKinds) ? { allowedWidgetKinds } : {}),
+        ...(readOnly && role === 'assistant' ? { portableReadonly: true } : {}),
+    }));
+    return Array.isArray(value) ? messages : { version: 1, pages: value.pages, messages };
 }
 
 function moduleFromRoots(id, roots = {}) {
@@ -110,7 +80,7 @@ function moduleFromRoots(id, roots = {}) {
     for (const [key, value] of Object.entries(data)) {
         if (!KEY_MATCHERS[id]?.(key)) continue;
         const entry = clone(decodeStoreEntry(key, value));
-        entries[key] = id === 'space' ? stripSpaceLocalReferences(entry) : entry;
+        entries[key] = entry;
     }
     return { entries };
 }
@@ -123,6 +93,9 @@ export function buildPortableChatPackage({ selectedModules, roots, exportedAt = 
     const emptyModules = [];
     for (const id of selected) {
         const value = moduleFromRoots(id, roots);
+        if (id === 'space' && value.entries['space-chat-user']) {
+            value.entries['space-chat-user'] = portableSpace(value.entries['space-chat-user']);
+        }
         if (moduleHasContent(id, value)) modules[id] = value;
         else emptyModules.push(id);
     }
@@ -141,11 +114,50 @@ export function buildPortableChatPackage({ selectedModules, roots, exportedAt = 
     };
 }
 
+function validEntry(key, item) {
+    if (Array.isArray(item)) return item.every(row => key.startsWith('creative-chat-')
+        ? isObject(row) && typeof row.content === 'string'
+        : typeof row === 'string');
+    if (!isObject(item)) return false;
+    if (key === 'date-anchor-user') {
+        const anchor = item.anchor ?? item;
+        return item.state === 'auto' || (Number.isInteger(+anchor.month) && +anchor.month > 0 && Number.isInteger(+anchor.day) && +anchor.day > 0);
+    }
+    if (key.startsWith('caldesc-')) {
+        const months = (item.calendar ?? item).months;
+        return Array.isArray(months) && months.length > 0 && months.every(month => +month.days > 0);
+    }
+    if (key === 'almanac-user') return Array.isArray(item.items) && item.items.every(row => row?.month > 0 && row.day > 0);
+    if (key === 'daily-menu-user' || key === 'wardrobe-user') return Array.isArray(item.items) && item.items.every(row => typeof row?.name === 'string' && row.name.trim());
+    if (key === 'dashed-user') return Array.isArray(item.items)
+        ? item.items.every(row => typeof row?.text === 'string' && row.text.trim())
+        : typeof item.raw === 'string' || Array.isArray(item.recent);
+    const raw = item.raw;
+    if (key === 'lines-user') {
+        const valid = text => typeof text === 'string' && (!text.trim() || parseLines(text).length || /<storylines_widget\b[^>]*>\s*<\/storylines_widget>/i.test(text));
+        return (valid(raw) || (raw == null && item.history?.length)) && (!item.history || (Array.isArray(item.history) && item.history.every(version => valid(version?.raw))));
+    }
+    if (typeof raw !== 'string') return false;
+    if (key.startsWith('schedule-')) {
+        const parsed = parseCalendar(raw);
+        return parsed.days.length || parsed.future?.events.length || /<calendar_widget\b[^>]*>\s*(?:StartDate:[^\n]*\n\s*)?(?:Day\s*[:：]?\s*\d+[^\n]*\n\s*)*(?:Future\s*[:：]\s*)?<\/calendar_widget>/i.test(raw);
+    }
+    if (key.startsWith('outline-')) return !raw.trim() || parseOutline(raw).length > 0;
+    return true;
+}
+
 function validateModule(id, value) {
     if (!isObject(value)) return fail('invalid-module', `模块 ${id} 的结构不正确`);
     if (id === 'theater') {
         if (!Array.isArray(value.saved)) return fail('invalid-theater', '已保存小剧场不是列表');
-        return { ok: true, value: { saved: clone(value.saved) } };
+        const ids = new Set();
+        const saved = value.saved.map(normalizeTheaterPiece);
+        for (const piece of saved) {
+            const id = String(piece?.id ?? '').trim();
+            if (!id || ids.has(id) || ![piece.raw, piece.html].some(text => typeof text === 'string' && text.trim())) return fail('invalid-theater', '小剧场作品缺少内容或没有唯一编号');
+            ids.add(id);
+        }
+        return { ok: true, value: { saved } };
     }
     if (!isObject(value.entries)) return fail('invalid-entries', `模块 ${id} 缺少数据条目`);
     const entries = {};
@@ -156,11 +168,17 @@ function validateModule(id, value) {
                 && Array.isArray(item.pages) && item.pages.length >= 1 && item.pages.length <= 2
                 && item.pages.every(page => page === '1' || page === '2')
                 && new Set(item.pages).size === item.pages.length)) return fail('invalid-entry', '间的对话结构不正确');
-            entries[key] = clone(item); continue;
+            const messages = Array.isArray(item) ? item : item.messages;
+            if (messages.some(row => !['user', 'assistant'].includes(row?.role) || typeof row.content !== 'string')) return fail('invalid-entry', '间的消息结构不正确');
+            entries[key] = portableSpace(item); continue;
         }
         const expectsArray = ARRAY_ENTRY_KEYS[id]?.(key) === true;
         if (expectsArray ? !Array.isArray(item) : !isObject(item)) return fail('invalid-entry', `模块 ${id} 的条目 ${key} 顶层结构不正确`);
-        entries[key] = clone(decodeStoreEntry(key, item));
+        try {
+            const decoded = decodeStoreEntry(key, item);
+            if (!validEntry(key, decoded)) return fail('invalid-entry', '条目内容无效：' + key);
+            entries[key] = clone(decoded);
+        } catch { return fail('invalid-entry', '无法读取条目：' + key); }
     }
     return { ok: true, value: { entries } };
 }
@@ -192,12 +210,7 @@ export function parsePortableChatPackage(text, { maxBytes = PORTABLE_CHAT_MAX_BY
 }
 
 export function markImportedSpaceHistory(value) {
-    const messages = stripSpaceLocalReferences(clone(Array.isArray(value) ? value : value?.messages || [])).map(message => {
-        if (message?.role !== 'assistant' || (!SPACE_WIDGET_RX.test(String(message.content || ''))
-            && !(message.expectedWidgetKind === 'outline_widget' && normalizeOutlineResponse(message.content)))) return message;
-        return { ...message, portableReadonly: true };
-    });
-    return Array.isArray(value) ? messages : { ...clone(value), messages };
+    return portableSpace(value, true);
 }
 
 export function rebindImportedDateAnchor(value, targetChatId) {
@@ -276,4 +289,4 @@ export function portableModuleBaseline(roots, id) {
     return MODULE_IDS.has(String(id || '')) ? moduleFromRoots(String(id), roots) : null;
 }
 
-export const __portableChatDataTestSeams = Object.freeze({ KEY_MATCHERS, PERSISTENT_ROOT_KEYS, moduleFromRoots, moduleHasContent, isDefaultPersistentRoot });
+export const __portableChatDataTestSeams = Object.freeze({ KEY_MATCHERS, moduleFromRoots, moduleHasContent });

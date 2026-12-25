@@ -89,6 +89,7 @@ function effectivePointEventBlocksFromInner(inner) {
     const out = [];
     let hasContext = false;
     let section = null;
+    let dayStart = null;
     let current = null;
     const flush = end => {
         if (!current) return;
@@ -103,18 +104,20 @@ function effectivePointEventBlocksFromInner(inner) {
         if (day) {
             flush(index);
             hasContext = day.dayNumber != null;
+            dayStart = index;
             section = hasContext ? `Day:${day.dayNumber}` : null;
             return;
         }
         if (/^(?:Future|未来)\s*[:：]/i.test(line)) {
             flush(index);
             hasContext = true;
+            dayStart = index;
             section = 'Future';
             return;
         }
         if (/^Event\s*[:：]/i.test(line)) {
             flush(index);
-            current = hasContext ? { start: index, end: index + 1, section } : null;
+            current = hasContext ? { start: index, end: index + 1, section, dayStart } : null;
             return;
         }
         if (/^<\/(?:calendar|schedule)_widget>/i.test(line)) {
@@ -122,7 +125,6 @@ function effectivePointEventBlocksFromInner(inner) {
             hasContext = false;
             return;
         }
-        if (current) current.end = index + 1;
     });
     flush(lines.length);
     return out;
@@ -169,26 +171,39 @@ export function replacePointEventBlock(raw, idx0, newEventText) {
     const inner = m ? m[1] : src;
     const lines = inner.split('\n');
     const blocks = effectivePointEventBlocksFromInner(inner);
-    const block = blocks[idx0];
+    let block = blocks[idx0];
+    if (typeof idx0 === 'object' && idx0) {
+        const activeDays = [...new Set(blocks.filter(item => item.section !== 'Future').map(item => item.dayStart))];
+        const start = idx0.dayKey === 'future'
+            ? lines.findLastIndex(line => /^(?:Future|未来)\s*[:：]/i.test(cleanPointLine(stripRecordWrappers(line, pointAnchorKind, completePointStructure))))
+            : activeDays[Number(idx0.dayKey)];
+        block = blocks.filter(item => item.dayStart === start)[Number(idx0.eventIndex)];
+    }
     if (!block) return null;
     const blockLines = lines.slice(block.start, block.end);
     const semanticLines = blockLines.map(line => stripRecordWrappers(line, pointAnchorKind, completePointStructure));
     const firstContent = semanticLines[0]?.trim() || '';
     const firstOffset = firstContent ? blockLines[0].indexOf(firstContent) : -1;
     const prefix = firstOffset >= 0 ? blockLines[0].slice(0, firstOffset) : (blockLines[0].match(/^\s*/) || [''])[0];
-    let lastContentIndex = semanticLines.findLastIndex(line => line.trim());
+    const editing = typeof newEventText === 'function';
+    // 仅编辑字段时，元数据连同原始外壳一起保留。替换整条生成卡时才重建标记。
+    const metadata = editing ? semanticLines.findIndex((line, i) => i > 0
+        && /^(?:[\w-]+\s*[:：]|<!--)/.test(cleanPointLine(line))) : -1;
+    const contentLines = metadata > 0 ? semanticLines.slice(0, metadata) : semanticLines;
+    let lastContentIndex = contentLines.findLastIndex(line => line.trim());
     if (lastContentIndex < 0) lastContentIndex = 0;
     const lastContent = semanticLines[lastContentIndex]?.trim() || '';
     const lastOffset = lastContent ? blockLines[lastContentIndex].lastIndexOf(lastContent) : -1;
     const sameLineSuffix = lastOffset >= 0 ? blockLines[lastContentIndex].slice(lastOffset + lastContent.length) : '';
     const trailingShellLines = blockLines.slice(lastContentIndex + 1);
     const originalEvent = block.event;
+    if (editing) newEventText = newEventText(originalEvent);
     const replacement = String(newEventText || '').split('\n').map((line, i) => {
-        if (i || !/^\s*Event\s*:/i.test(line) || !originalEvent?.pin) return i ? line : prefix + line.trim();
+        if (editing || i || !/^\s*Event\s*:/i.test(line) || !originalEvent?.pin) return i ? line : prefix + line.trim();
         const clean = line.trim().replace(/^Event\s*:\s*/i, '');
         return `${prefix}Event: ${clean}|true`;
     });
-    if (originalEvent?.adult && !replacement.some(line => /^\s*Adult\s*:/i.test(stripRecordWrappers(line, pointAnchorKind, completePointStructure)))) {
+    if (!editing && originalEvent?.adult && !replacement.some(line => /^\s*Adult\s*:/i.test(stripRecordWrappers(line, pointAnchorKind, completePointStructure)))) {
         const indent = (lines[block.start].match(/^\s*/) || [''])[0];
         replacement.push(`${indent}Adult: true`);
     }
@@ -196,7 +211,7 @@ export function replacePointEventBlock(raw, idx0, newEventText) {
     replacement.push(...trailingShellLines);
     lines.splice(block.start, block.end - block.start, ...replacement);
     const newInner = lines.join('\n');
-    return m ? src.replace(m[0], m[0].replace(m[1], newInner)) : newInner;
+    return m ? src.replace(m[0], () => m[0].replace(m[1], () => newInner)) : newInner;
 }
 
 // 点 Event 行 → 逻辑记录文本（供提示词 / 编辑冲突等读取，兼容字段折行）
@@ -421,7 +436,7 @@ export function pointEventToRawLine(ev) {
 export function serializeCalendar(days, future, startDate, calendar = null, startDateToken = null) {
     const out = ['<calendar_widget>'];
     if (startDate instanceof Date && !isNaN(startDate)) {
-        const y  = startDate.getFullYear();
+        const y = String(startDate.getFullYear()).padStart(4, '0');
         const mo = String(startDate.getMonth() + 1).padStart(2, '0');
         const da = String(startDate.getDate()).padStart(2, '0');
         out.push(`StartDate: ${y}-${mo}-${da}`);

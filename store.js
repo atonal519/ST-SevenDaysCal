@@ -16,8 +16,8 @@
 //       'creative-chat-user' : [ { role, content }, ... ],
 //       'space-chat-user'    : { version: 1, pages: ['1'], messages: [ ... ] } // 旧数组仍可读取,
 //       'almanac-user'       : { items: [ ... ], ts },
-//       'caldesc-user'      : { raw, ts }, 'caldesc-fallback-user': { raw, ts },
-//       'date-anchor-user'  : { raw, ts },
+//       'caldesc-user'      : { months, ... }, 'caldesc-fallback-user': { calendar, ... },
+//       'date-anchor-user'  : { schemaVersion, state, chatId, anchor, ... },
 //     }
 //   }
 //
@@ -38,7 +38,7 @@ export const OWN_KEYS = ['sp-store', 'sp-memory', 'sp-theater', 'sp-ledger'];
 
 // sp-store 收纳用户可清理数据与 internal 数据；theater-draft 是设备相关草稿，留 localStorage。
 // dashed（虚线·冷知识）与 almanac（历）都不分视角，运行时固定走 user scope（子键恒为 dashed-user / almanac-user）。
-// 顺序无所谓，但注意没有任何一个是另一个的前缀——子键解析(usageByKind/clearKind)依赖这点。
+// 含连字符的种类允许共享前缀，读写与清理均按最长种类名匹配。
 export const KINDS = ['schedule', 'outline', 'lines', 'creative-chat', 'space-chat', 'dashed', 'almanac', 'daily-menu', 'wardrobe', 'caldesc', 'caldesc-fallback', 'date-anchor'];
 export const INTERNAL_KINDS = Object.freeze(['caldesc', 'caldesc-fallback', 'date-anchor']);
 export const USER_CLEAR_KINDS = Object.freeze(KINDS.filter(kind => !INTERNAL_KINDS.includes(kind)));
@@ -48,7 +48,7 @@ const isInternalKind = kind => INTERNAL_KINDS.includes(String(kind || ''));
 //  scope / 子键
 // ═══════════════════════════════════════════════════════════════════════════
 
-// 复用 state.js 的 scope 规则：char 视角且有名字 → char-<enc>，否则 user。
+// 旧缓存键的 scope 规则：char 视角且有名字 → char-<enc>，否则 user。
 function scopeOf(view, charName) {
     // scope 先 trim，保证运行时子键与旧数据迁移后使用同一规范键。
     return (view === 'char' && charName)
@@ -63,7 +63,7 @@ export function subKey(kind, view = 'user', charName = '') {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-//  chat_metadata 存取（照 theater.js meta()/persist() 同款）
+//  chat_metadata 存取
 // ═══════════════════════════════════════════════════════════════════════════
 
 function freshStore() {
@@ -361,7 +361,7 @@ function valueBytes(v) {
 }
 
 // 子键 `{kind}-{scope}` → kind。kind 里 creative-chat/space-chat 含连字符，靠已知 KINDS 前缀匹配，
-// 且 KINDS 两两互不为前缀，故匹配唯一。
+// 先试长名，避免 caldesc-fallback 被 caldesc 截走。
 function kindOfSubKey(sk) {
     const value = String(sk || '');
     return [...KINDS].sort((a, b) => b.length - a.length).find(k => value === k || value.startsWith(k + '-')) || null;
@@ -474,7 +474,7 @@ export async function clearOwnKeyAsync(key) {
 //  一次性迁移：localStorage(sp-cache-*) → chat_metadata['sp-store']
 // ═══════════════════════════════════════════════════════════════════════════
 //
-// 老用户的点/线/面/间散在 localStorage（state.js buildCacheKey：
+// 老用户的点/线/面/间散在 localStorage（旧缓存键格式为
 //   schedule 裸键 `sp-cache-{chatId}-{scope}`，其余 `sp-cache-{chatId}-{kind}-{scope}`，
 //   scope = user | char-<enc>）。首次切进某 chat 时把该 chat 的**所有 scope**搬进
 //   sp-store，再删 localStorage 副本。theater-draft 是设备相关草稿，明确跳过。

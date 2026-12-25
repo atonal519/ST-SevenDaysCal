@@ -41,7 +41,6 @@ let _aiFloorSnapshot = [];
 let _activeRebuild = null;
 let _stableGroupBaseline = new Set();
 let _autoEligibleGroups = new Set();
-const _legacySourcePolicies = new WeakMap();
 
 function builtInMemoryEnabled() {
     const settings = _getSettings();
@@ -53,21 +52,9 @@ function builtInMemoryEnabled() {
         && !settings.useQianQianJie;
 }
 
-// 请求受手动补齐/重构控制；聊天切换只更新当前楼层索引，不取消已合法返回链。
-// 手动组合信号以兼容没有 AbortSignal.any 的宿主。
+// 补齐和重建独占手动通道，后台工作等它结束后再取队列。
 function jobSignal() {
-    const a = _jobAbortController?.signal;
-    const b = _abortController?.signal;
-    if (!a && !b) return undefined;
-    if (a && !b) return a;
-    if (b && !a) return b;
-    if (a.aborted || b.aborted) return a.aborted ? a : b;
-    const combined = new AbortController();
-    const relayA = () => combined.abort(a.reason ?? 'external-abort');
-    const relayB = () => combined.abort(b.reason ?? 'external-abort');
-    a.addEventListener('abort', relayA, { once: true });
-    b.addEventListener('abort', relayB, { once: true });
-    return combined.signal;
+    return (_abortController || _jobAbortController)?.signal;
 }
 
 // ─── Utility: fast non-crypto hash ───────────────────────────────────────────
@@ -82,38 +69,20 @@ function meta() {
     const existing = getChatRoot(MEMORY_KEY);
     const root = existing || getChatRoot(MEMORY_KEY, { create: true, factory: freshMeta });
     if (!root) return null;
-    // Version mismatch: wipe (hash algorithm changed with content sanitizer,
-    // so old summaries can't be validated) but stash a migration notice for
-    // the UI to surface once. Users see a toast on next chat switch / panel
-    // open explaining why their summaries are reset.
-    const m = root;
-    if (!existing) m.sourcePolicy = 'current';
-    if (m.version !== SCHEMA_VERSION) {
-        const l0Count = m.L0 ? Object.keys(m.L0).length : 0;
-        const l1Count = Array.isArray(m.L1) ? m.L1.length : 0;
-        const fresh = freshMeta();
-        // Only surface a notice if the previous chat actually had summaries
-        // built up; brand-new chats shouldn't trigger a "migration" popup.
-        if (l0Count > 0 || l1Count > 0) {
-            fresh._migration = { fromVersion: m.version ?? 1, l0Count, l1Count, ts: Date.now() };
-        }
-        for (const key of Object.keys(m)) delete m[key];
-        Object.assign(m, fresh);
-        persist();
+    // 旧版正文清洗规则不同，已有摘要保留到用户明确重构。
+    if (root.version !== SCHEMA_VERSION) {
+        root.L0 ??= {};
+        root.L1 ??= [];
+        root.failed ??= {};
+        root.system ??= freshMeta().system;
     }
-    return m;
+    return root;
 }
 
 function sourcePolicy(m) {
-    if (m?.sourcePolicy) return m.sourcePolicy;
-    if (_legacySourcePolicies.has(m)) return _legacySourcePolicies.get(m);
-    const hasSourceLists = Array.isArray(m?.L1) && m.L1.length > 0
-        && m.L1.every(entry => Array.isArray(entry?.sources) && entry.sources.length > 0);
-    const policy = Array.isArray(m?.L1) && m.L1.length && !hasSourceLists
-        ? 'legacy-needs-rebuild'
-        : 'legacy-l0';
-    if (m && typeof m === 'object') _legacySourcePolicies.set(m, policy);
-    return policy;
+    if (m?.version !== SCHEMA_VERSION || m.sourcePolicy === 'legacy-needs-rebuild') return 'legacy-needs-rebuild';
+    if (m.sourcePolicy === 'current') return 'current';
+    return m.L1?.some(entry => !entry?.sources?.length) ? 'legacy-needs-rebuild' : 'current';
 }
 
 function freshMeta() {
@@ -128,12 +97,13 @@ function freshMeta() {
 }
 
 function persist() {
-    // 后台队列逐步应用结果；普通 metadata 写入沿用宿主标准保存入口。
     const ctx = getContext();
     if (!ctx) return;
     prepareNormalChatStoreForSave(ctx);
-    if (ctx.saveMetadata) ctx.saveMetadata();
-    else ctx.saveMetadataDebounced?.();
+    try {
+        const pending = ctx.saveMetadata ? ctx.saveMetadata() : ctx.saveMetadataDebounced?.();
+        pending?.catch?.(() => {});
+    } catch { /* 本地已应用，普通保存不回滚。 */ }
 }
 
 // 当前聊天 metadata 先应用，再交给宿主标准保存。
@@ -160,6 +130,18 @@ function cloneMemoryRoot(root) {
     return JSON.parse(JSON.stringify(root));
 }
 
+function rememberStep(m, key) {
+    const entry = m.L0[key], failure = m.failed[key], chapters = m.L1, system = { ...m.system };
+    return () => {
+        if (entry) m.L0[key] = entry;
+        else delete m.L0[key];
+        if (failure) m.failed[key] = failure;
+        else delete m.failed[key];
+        m.L1 = chapters;
+        m.system = system;
+    };
+}
+
 function restoreMemoryRoot(root, snapshot) {
     for (const key of Object.keys(root)) delete root[key];
     Object.assign(root, snapshot);
@@ -179,17 +161,21 @@ export const stripTags = sanitizeStoryBody;
 function getChat() { return getContext().chat || []; }
 
 // 长期记忆沿用历史剧情判别，因此包含 /hide 隐藏的角色楼；常规生成仍只读可见 AI 窗口。
+function readAiFloor(chat, index, settings) {
+    const m = chat[index];
+    if (!m || m.is_user || m.role === 'user' || m.role === 'system' || !ledgerHistoricalNarrativeMessage(m)) return null;
+    const raw = m.mes || '';
+    const text = stripTags(raw, { keepTags: settings.keepTags, extraTags: settings.extraTags });
+    return { mesid: String(index), text, rawLen: raw.length };
+}
+
 function getAiFloors() {
     const chat = getChat();
     const settings = _getSettings();
-    const stripOpts = { keepTags: settings.keepTags, extraTags: settings.extraTags };
     const out = [];
     for (let i = 0; i < chat.length; i++) {
-        const m = chat[i];
-        if (m && !m.is_user && m.role !== 'user' && m.role !== 'system' && ledgerHistoricalNarrativeMessage(m)) {
-            const raw = m.mes || '';
-            out.push({ mesid: String(i), text: stripTags(raw, stripOpts), rawLen: raw.length });
-        }
+        const floor = readAiFloor(chat, i, settings);
+        if (floor) out.push(floor);
     }
     return out;
 }
@@ -219,6 +205,29 @@ function getStableGroups(floors = getAiFloors()) {
     return groups;
 }
 
+// 一次补齐或重建共用分组位置。收到楼层变更事件、楼数或分组大小变化时重新分组。
+// 请求前后仍直接读本组正文，避免等待期间的手改被旧结果覆盖。
+function createGroupReader(groups) {
+    let snapshot, length, size, positions;
+    function index(next) {
+        groups = next;
+        positions = new Map(groups.map((group, i) => [group.key, i]));
+        snapshot = _aiFloorSnapshot;
+        length = getChat().length;
+        size = _getSettings().memoryL0Group;
+    }
+    index(groups);
+    return key => {
+        const chat = getChat();
+        const settings = _getSettings();
+        if (snapshot !== _aiFloorSnapshot || length !== chat.length || size !== settings.memoryL0Group) index(getStableGroups());
+        const i = positions.get(key);
+        if (i == null) return null;
+        const floors = groups[i].floors.map(f => readAiFloor(chat, Number(f.mesid), settings));
+        return floors.every(Boolean) ? { key, floors, index: i, previousKey: groups[i - 1]?.key } : null;
+    };
+}
+
 // Hash the combined text of a group's floors — invalidates on any reroll/edit
 function groupHash(group) {
     return hashStr(group.floors.map(f => f.text).join('\x1f'));
@@ -233,8 +242,10 @@ function validL0(group, m) {
 
 function l0TextHash(entry) { return hashStr(String(entry?.text || '')); }
 
+function chapterSize() { return Math.max(2, +_getSettings().memoryL1Group || 10); }
+
 function canonicalL1Chunks(groups = getStableGroups()) {
-    const size = Math.max(2, +_getSettings().memoryL1Group || 10);
+    const size = chapterSize();
     const chunks = [];
     for (let i = 0; i + size <= groups.length; i += size) chunks.push(groups.slice(i, i + size));
     return chunks;
@@ -392,7 +403,7 @@ function memoryJobKey(job) {
 }
 
 async function processQueue() {
-    if (_running) return;
+    if (_running || _abortController) return;
     _running = true;
     while (_queue.length) {
         const job = _queue.shift();
@@ -405,26 +416,30 @@ async function processQueue() {
 async function handleJob(job) {
     if (!_callApi || !builtInMemoryEnabled()) return;
     const current = meta();
-    if (!current || sourcePolicy(current) !== 'current') return;
+    if (!current || current.system.paused || sourcePolicy(current) !== 'current') return;
     const lifecycleEpoch = _lifecycleEpoch;
+    const diagnostic = createGenerationDiagnosticScope('memory', { background: true });
+    let succeeded;
     if (job.type === 'L0') {
         if (!_autoEligibleGroups.has(job.groupKey)) return;
-        await runL0(job.groupKey);
+        succeeded = await runL0(job.groupKey, { diagnosticScope: diagnostic });
     } else if (job.type === 'L1') {
         if (!(job.groupKeys || []).some(key => _autoEligibleGroups.has(key))) return;
-        await runL1(job.groupKeys);
+        succeeded = await runL1(job.groupKeys, current, diagnostic);
     }
-    if (_lifecycleEpoch === lifecycleEpoch && builtInMemoryEnabled()) persist();
+    if (_lifecycleEpoch === lifecycleEpoch && builtInMemoryEnabled()) {
+        if (succeeded) diagnostic.locallyApplied({ reasonCode: 'memory-local-applied' });
+        persist();
+    }
 }
 
 // ─── L0 generation ───────────────────────────────────────────────────────────
-async function runL0(groupKey, { queueL1 = true, memory = null, diagnosticScope = null } = {}) {
+async function runL0(groupKey, { readGroup = createGroupReader(getStableGroups()), queueL1 = true, memory = null, diagnosticScope = null } = {}) {
     if (!builtInMemoryEnabled()) return false;
     const lifecycleEpoch = _lifecycleEpoch;
     const m = memory || meta();
     if (!m) return false;
-    const groups = getStableGroups();
-    const group = groups.find(g => g.key === groupKey);
+    const group = readGroup(groupKey);
     if (!group) return false;
 
     const hash = groupHash(group);
@@ -433,7 +448,7 @@ async function runL0(groupKey, { queueL1 = true, memory = null, diagnosticScope 
     // 净化后正文几乎为空：确定性结果，不调模型、不算模型失败。标记后直接返回，
     // 面板据此提示用户去查「保留标签」设置（多半正文被裹在自定义标签里）。
     if (isStrippedEmpty(group)) {
-        recordStrippedEmpty(groupKey, m);
+        recordStrippedEmpty(groupKey, hash, m);
         if (m.L0[groupKey]) delete m.L0[groupKey];
         return true;   // 确定性「无可总结正文」是有效重建结果，不触发整次回滚
     }
@@ -442,36 +457,37 @@ async function runL0(groupKey, { queueL1 = true, memory = null, diagnosticScope 
         return true;
     }
 
-    // Find previous group's summary for context
-    const idx = groups.findIndex(g => g.key === groupKey);
-    let prevSummary = '';
-    if (idx > 0) {
-        prevSummary = m.L0[groups[idx - 1].key]?.text || '';
-    }
-
-    // Snapshot chatId — after the await, we may be in a different chat
+    const previousSummary = key => {
+        if (!key || !m.L0[key]) return '';
+        const previous = readGroup(key);
+        return previous && validL0(previous, m) ? m.L0[key].text : '';
+    };
+    const prevSummary = previousSummary(group.previousKey);
     const messages = buildL0Prompt(prevSummary, group.floors);
     const diagnostic = diagnosticScope || createGenerationDiagnosticScope('memory', { background: true });
     let response = '';
     try {
-        response = await _callApi(messages, jobSignal(), diagnostic.sink);
+        const signal = jobSignal();
+        response = await _callApi(messages, signal, diagnostic.sink);
+        if (signal?.aborted) return false;
         diagnostic.accepted();
     } catch (err) {
         if (err?.name === 'AbortError') return false;
         diagnostic.rejected(err, { phase: 'request' });
-        recordFailure(groupKey, err, 'request', m);
+        recordFailure(groupKey, err, hash, m);
         return false;
     }
 
-    // Guard: don't write results into a different chat's metadata
-    const liveGroup = getStableGroups().find(item => item.key === groupKey);
+    // 等待生成期间分组内容可能被人工改动。
+    const liveGroup = readGroup(groupKey);
     if (_lifecycleEpoch !== lifecycleEpoch || !builtInMemoryEnabled() || !liveGroup || groupHash(liveGroup) !== hash) return false;
 
+    if (prevSummary && previousSummary(liveGroup.previousKey) !== prevSummary) return false;
     const summary = normalizeMemorySummary(response, 'L0');
     if (!summary) {
         const error = Object.assign(new Error('未能确认 L0 摘要的事件或人物字段'), { diagnosticCode: 'invalid-structure' });
         diagnostic.rejected(error, { phase: 'parse', reasonCode: 'invalid-structure' });
-        recordFailure(groupKey, error, 'request', m);
+        recordFailure(groupKey, error, hash, m);
         return false;
     }
 
@@ -490,13 +506,10 @@ async function runL0(groupKey, { queueL1 = true, memory = null, diagnosticScope 
     return true;
 }
 
-function recordFailure(groupKey, err, phase = 'request', memory = null) {
-    const m = memory || meta();
-    if (!m) return;
-    const rec = m.failed[groupKey] || { count: 0 };
+function recordFailure(groupKey, err, hash, m) {
+    const phase = 'request';
+    const rec = { count: 0, ...m.failed[groupKey], hash };
     rec.count += 1;
-    const group = getStableGroups().find(item => item.key === groupKey);
-    if (group) rec.hash = groupHash(group);
     rec.lastErr = diagnosticMessage(err, { phase });
     rec.diagnostic = safeDiagnosticLog('memory', phase, err, { background: true });
     delete rec.stripped;                 // 这次是真·模型失败，清掉可能残留的净化空标记
@@ -512,10 +525,8 @@ function recordFailure(groupKey, err, phase = 'request', memory = null) {
 
 // 净化后正文几乎为空：直接标成 permaFailed（count=3，不再重试），但打 stripped 标记与
 // 模型失败区分，且**不触发全局暂停/consecutiveFails**——它不是模型的错，别让用户去调模型。
-function recordStrippedEmpty(groupKey, memory = null) {
-    const m = memory || meta();
-    if (!m) return;
-    m.failed[groupKey] = { count: 3, lastErr: '净化后正文几乎为空，请重查标签设置', stripped: true, hash: groupHash(getStableGroups().find(group => group.key === groupKey) || { floors: [] }) };
+function recordStrippedEmpty(groupKey, hash, m) {
+    m.failed[groupKey] = { count: 3, lastErr: '净化后正文几乎为空，请重查标签设置', stripped: true, hash };
     m.system.lastError = '净化后正文几乎为空，请重查标签设置';
 }
 
@@ -531,15 +542,19 @@ function maybeQueueL1(memory = null, changedGroupKey = null) {
     if (!existing) enqueue({ type: 'L1', groupKeys });
 }
 
-async function runL1(groupKeys, memory = null, diagnosticScope = null) {
+async function runL1(groupKeys, memory = null, diagnosticScope = null, readGroup = createGroupReader(getStableGroups())) {
     if (!builtInMemoryEnabled()) return false;
     const lifecycleEpoch = _lifecycleEpoch;
     const m = memory || meta();
     if (!m) return false;
-    const groups = getStableGroups();
-    const chunk = groups.filter(group => groupKeys.includes(group.key));
-    if (chunk.length !== groupKeys.length || !chunk.every((group, index) => group.key === groupKeys[index]) || !chunk.every(group => validL0(group, m))) return false;
-    if (validL1Entries(m, groups).some(l1 => l1.sources.length === groupKeys.length && l1.sources.every((source, index) => source.groupKey === groupKeys[index]))) return true;
+    const isChapter = groups => {
+        const start = groups[0]?.index;
+        return groups.length === chapterSize() && start % groups.length === 0
+            && groups.every((group, i) => group?.index === start + i && validL0(group, m));
+    };
+    const chunk = groupKeys.map(readGroup);
+    if (!isChapter(chunk)) return false;
+    if (validL1Entries(m, chunk).length) return true;
     const entries = chunk.map(group => m.L0[group.key]);
     if (entries.length < 2) return true;
     const sources = chunk.map((group, index) => ({ groupKey: group.key, groupHash: groupHash(group), l0Hash: l0TextHash(entries[index]) }));
@@ -549,7 +564,9 @@ async function runL1(groupKeys, memory = null, diagnosticScope = null) {
     const diagnostic = diagnosticScope || createGenerationDiagnosticScope('memory', { background: true });
     let response = '';
     try {
-        response = await _callApi(messages, jobSignal(), diagnostic.sink);
+        const signal = jobSignal();
+        response = await _callApi(messages, signal, diagnostic.sink);
+        if (signal?.aborted) return false;
         diagnostic.accepted();
     } catch (err) {
         if (err?.name === 'AbortError') return false;
@@ -558,12 +575,11 @@ async function runL1(groupKeys, memory = null, diagnosticScope = null) {
         m.system.lastDiagnostic = safeDiagnosticLog('memory', 'request', err, { background: true });
         return false;
     }
-    const liveGroups = getStableGroups();
-    const liveChunk = liveGroups.filter(group => groupKeys.includes(group.key));
-    const sourcesStillCurrent = liveChunk.length === sources.length && sources.every((source, index) => {
+    const liveChunk = groupKeys.map(readGroup);
+    const sourcesStillCurrent = isChapter(liveChunk) && sources.every((source, index) => {
         const group = liveChunk[index]; const l0 = m.L0[source.groupKey];
         return group?.key === source.groupKey && groupHash(group) === source.groupHash
-            && l0TextHash(l0) === source.l0Hash && validL0(group, m);
+            && l0TextHash(l0) === source.l0Hash;
     });
     if (_lifecycleEpoch !== lifecycleEpoch || !builtInMemoryEnabled() || !sourcesStillCurrent) return false;
     const summary = normalizeMemorySummary(response, 'L1');
@@ -615,18 +631,15 @@ export function getHealthReport() {
         latestFloorPending: floors.length > 0,   // the very latest AI floor is ALWAYS pending by design
         paused      : m.system.paused,
         lastError   : m.system.lastError,
-        busy        : _running || _queue.length > 0,
+        busy        : isMemoryBusy(),
     };
 }
 
-export function isMemoryBusy() { return _running || _queue.length > 0; }
+export function isMemoryBusy() { return !!_abortController || _running || _queue.length > 0; }
 
-// Returns the migration notice ONCE (then clears it) so callers can surface a
-// toast/popup. Shape: { fromVersion, l0Count, l1Count, ts } or null.
-// Safe to call repeatedly; only the first call after a schema upgrade returns
-// a non-null value.
+// 只消费旧版本已经写入的升级通知，读取时不新建记忆根。
 export function consumeMigrationNotice() {
-    const m = meta();
+    const m = getChatRoot(MEMORY_KEY);
     if (!m) return null;
     const notice = m._migration || null;
     if (notice) {
@@ -715,9 +728,10 @@ export function getMemoryContext({ excludeMesIds = [], includeRecentRaw = false,
 
 // ─── Fill missing ────────────────────────────────────────────────────────────
 export async function fillMissing(onProgress) {
+    if (isMemoryBusy()) return { busy: true };
     if (!builtInMemoryEnabled()) return { aborted: true, current: 0, total: 0 };
     // 本轮循环持有自己的 controller，供任务取消时检查。
-    const ctrl = _abortController = new AbortController();
+    const ctrl = new AbortController();
     const lifecycleEpoch = _lifecycleEpoch;
     const ownerGuard = () => !ctrl.signal.aborted
         && _lifecycleEpoch === lifecycleEpoch
@@ -725,7 +739,6 @@ export async function fillMissing(onProgress) {
     let m = meta();
     if (!m) throw new Error('当前聊天的构画数据尚未就绪');
     if (sourcePolicy(m) === 'legacy-needs-rebuild') {
-        if (_abortController === ctrl) _abortController = null;
         return { aborted: false, current: 0, total: 0, legacyNeedsRebuild: true };
     }
     const initial = cloneMemoryRoot(m);
@@ -734,6 +747,7 @@ export async function fillMissing(onProgress) {
 
     const groups = getStableGroups();
     const coveredGroups = coveredL1GroupKeys(m, groups);
+    const readGroup = createGroupReader(groups);
     const targets = [];
     for (const g of groups) {
         if (validL0(g, m)) continue;
@@ -748,6 +762,7 @@ export async function fillMissing(onProgress) {
         onProgress?.({ current, total: targets.length, aborted: true });
         return { aborted: true, current, total: targets.length };
     };
+    _abortController = ctrl;
     try {
         if (!targets.length) {
             try { await persistConfirmed(ownerGuard); }
@@ -761,15 +776,15 @@ export async function fillMissing(onProgress) {
         }
         for (let i = 0; i < targets.length; i++) {
             if (ctrl.signal.aborted || !ownerGuard()) return aborted(i);
-            const beforeStep = i === 0 ? initial : cloneMemoryRoot(m);
+            const undo = i === 0 ? () => restoreMemoryRoot(m, initial) : rememberStep(m, targets[i]);
             const diagnostic = createGenerationDiagnosticScope('memory', { background: false });
-            const succeeded = await runL0(targets[i], { queueL1: false, memory: m, diagnosticScope: diagnostic });
+            const succeeded = await runL0(targets[i], { readGroup, queueL1: false, memory: m, diagnosticScope: diagnostic });
             if (ctrl.signal.aborted || !ownerGuard()) return aborted(i);
             if (!succeeded) {
                 try { await persistConfirmed(ownerGuard); }
                 catch (error) {
                     if (ctrl.signal.aborted || !ownerGuard()) return aborted(i);
-                    if (error?.localSaveFailure === true) restoreMemoryRoot(m, beforeStep);
+                    if (error?.localSaveFailure === true) undo();
                     throw error;
                 }
                 const detail = m.failed[targets[i]]?.lastErr || '未生成有效摘要';
@@ -779,7 +794,7 @@ export async function fillMissing(onProgress) {
             try { await persistConfirmed(ownerGuard); }
             catch (error) {
                 if (ctrl.signal.aborted || !ownerGuard()) return aborted(i);
-                if (error?.localSaveFailure === true) restoreMemoryRoot(m, beforeStep);
+                if (error?.localSaveFailure === true) undo();
                 throw error;
             }
             m = meta();
@@ -790,23 +805,26 @@ export async function fillMissing(onProgress) {
         }
         let l1Generated = 0;
         const groupsAfterFill = getStableGroups();
+        const covered = coveredL1GroupKeys(m, groupsAfterFill);
         for (const chunk of canonicalL1Chunks(groupsAfterFill)) {
             if (ctrl.signal.aborted || !ownerGuard()) return aborted(targets.length);
             if (!chunk.every(group => validL0(group, m))) continue;
             const groupKeys = chunk.map(group => group.key);
-            if (validL1Entries(m, groupsAfterFill).some(l1 => l1.sources.every((source, index) => source.groupKey === groupKeys[index]))) continue;
-            const beforeStep = cloneMemoryRoot(m);
-            const succeeded = await runL1(groupKeys, m);
+            if (covered.has(chunk[0].key)) continue;
+            const undo = rememberStep(m, groupKeys[0]);
+            const diagnostic = createGenerationDiagnosticScope('memory', { background: false });
+            const succeeded = await runL1(groupKeys, m, diagnostic, readGroup);
             if (ctrl.signal.aborted || !ownerGuard()) return aborted(targets.length);
             if (!succeeded) throw new Error(`L1 补齐失败：${chunk[0].key}（${m.system.lastError || '来源发生变化或未生成有效摘要'}）`);
             try { await persistConfirmed(ownerGuard); }
             catch (error) {
                 if (ctrl.signal.aborted || !ownerGuard()) return aborted(targets.length);
-                if (error?.localSaveFailure === true) restoreMemoryRoot(m, beforeStep);
+                if (error?.localSaveFailure === true) undo();
                 throw error;
             }
             m = meta();
             if (!m) throw new Error('保存后无法重新读取当前聊天记忆');
+            diagnostic.locallyApplied({ reasonCode: 'memory-local-applied' });
             l1Generated++;
         }
         const finalGroups = getStableGroups();
@@ -815,14 +833,18 @@ export async function fillMissing(onProgress) {
         onProgress?.({ current: targets.length, total: targets.length, done: true });
         return { aborted: false, current: targets.length, total: targets.length, l1Generated, unresolvedGroups };
     } finally {
-        if (_abortController === ctrl) _abortController = null;
+        if (_abortController === ctrl) {
+            _abortController = null;
+            if (_queue.length) void processQueue();
+        }
     }
 }
 
 // ─── Rebuild all ─────────────────────────────────────────────────────────────
 export async function rebuildAll(onProgress) {
+    if (isMemoryBusy()) return { busy: true };
     if (!builtInMemoryEnabled()) return { aborted: true, current: 0, total: 0 };
-    const ctrl = _abortController = new AbortController();   // 本轮重建任务的取消信号。
+    const ctrl = new AbortController();   // 本轮重建任务的取消信号。
     const lifecycleEpoch = _lifecycleEpoch;
     const ownerGuard = () => !ctrl.signal.aborted
         && _lifecycleEpoch === lifecycleEpoch
@@ -832,8 +854,10 @@ export async function rebuildAll(onProgress) {
     // 生成期只写私有副本，正式 root 继续供其它模块读取；完整生成后才进入一次性提交。
     const working = freshMeta();
     const generationDiagnostics = [];
+    _abortController = ctrl;
     try {
         const groups = getStableGroups();
+        const readGroup = createGroupReader(groups);
         const totalSteps = groups.length + 1;   // 最后一步表示本地数据应用完成
         const aborted = (current, { phase = 'generating', saveState = 'not-started', restored = true } = {}) => {
             const result = { aborted: true, current, total: totalSteps, phase, saveState, restored };
@@ -845,7 +869,7 @@ export async function rebuildAll(onProgress) {
             if (ctrl.signal.aborted || !ownerGuard()) return aborted(i);
             const diagnostic = createGenerationDiagnosticScope('memory', { background: false });
             generationDiagnostics.push(diagnostic);
-            const succeeded = await runL0(groups[i].key, { queueL1: false, memory: working, diagnosticScope: diagnostic });
+            const succeeded = await runL0(groups[i].key, { readGroup, queueL1: false, memory: working, diagnosticScope: diagnostic });
             if (ctrl.signal.aborted || !ownerGuard()) return aborted(i);
             if (!succeeded) throw new Error(`L0 重建失败：${groups[i].key}（${working.failed[groups[i].key]?.lastErr || '未生成有效摘要'}）`);
             onProgress?.({ current: i + 1, total: totalSteps, phase: 'generating' });
@@ -858,7 +882,7 @@ export async function rebuildAll(onProgress) {
             const range = [chunk[0].floors[0].mesid, chunk.at(-1).floors.at(-1).mesid];
             const diagnostic = createGenerationDiagnosticScope('memory', { background: false });
             generationDiagnostics.push(diagnostic);
-            const succeeded = await runL1(groupKeys, working, diagnostic);
+            const succeeded = await runL1(groupKeys, working, diagnostic, readGroup);
             if (ctrl.signal.aborted || !ownerGuard()) return aborted(groups.length);
             if (!succeeded) throw new Error(`L1 重建失败：${range.join('-')}（${working.system.lastError || '未生成有效摘要'}）`);
         }
@@ -888,7 +912,10 @@ export async function rebuildAll(onProgress) {
     } finally {
         // 回收本次手动重构的任务引用。
         if (_activeRebuild?.ctrl === ctrl) _activeRebuild = null;
-        if (_abortController === ctrl) _abortController = null;
+        if (_abortController === ctrl) {
+            _abortController = null;
+            if (_queue.length) void processQueue();
+        }
     }
 }
 
@@ -1007,7 +1034,10 @@ function onMessageDeleted() {
         const matches = (groupsByHash.get(l0?.hash) || []).filter(group => !used.has(group.key));
         if (matches.length !== 1) continue;
         const group = matches[0];
-        nextL0[group.key] = { ...l0, range: [group.floors[0].mesid, group.floors.at(-1).mesid] };
+        nextL0[group.key] = {
+            ...l0, range: [group.floors[0].mesid, group.floors.at(-1).mesid],
+            ...(l0.source ? { source: { ...l0.source, groupKey: group.key } } : {}),
+        };
         used.add(group.key);
     }
     m.L0 = nextL0;

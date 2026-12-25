@@ -170,3 +170,10 @@ test('粗体字段与普通字段混排时编辑删除按页面节点定位，�
     assert.deepEqual(parseOutline(deleteOutlineBeatFromRaw(raw, 0)).map(item => item.title), ['乙']);
     assert.deepEqual(parseOutline(deleteOutlineBeatFromRaw(raw, 1)).map(item => item.title), ['甲']);
 });
+
+test('编辑多行场景替换完整续行，保留其他字段', () => {
+    const raw = '<outline_widget>\nBeat: 早|会面|调查|线|结果\nScene: 旧\nNPC: 旧台词\n记者问：何时出发？\n时间：傍晚\n旧续行\nSubtext: 保留\n</outline_widget>';
+    const changed = editOutlineScene(raw, 0, '新场景');
+    assert.equal(parseOutline(changed.raw)[0].scene, '新场景');
+    assert.match(changed.raw, /Subtext: 保留/);
+});

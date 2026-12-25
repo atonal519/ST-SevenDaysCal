@@ -67,6 +67,14 @@ export function reconcileLedgerEntries(entries, sources = [], chatLength = 0) {
                 const source = candidates.length === 1 ? candidates[0] : candidates.find(candidate => candidate.floor === anchor.楼层);
                 const sameDate = source && anchor.历日期 && source.date && Number(anchor.历日期.month) === Number(source.date.month) && Number(anchor.历日期.day) === Number(source.date.day);
                 if (!source || (legacyResign && (!sameDate || candidates.length !== 1 || source.floor !== anchor.楼层))) { if (entry.来源状态 !== '待确认') { entry.来源状态 = '待确认'; summary.pending++; summary.changed = true; } continue; }
+                // 旧指纹只含月日。同一段正文更正年份时同步该锚点的纪年。
+                if (sameDate) {
+                    for (const key of ['year', 'eraLabel']) {
+                        if (source.date[key] == null || anchor.历日期[key] === source.date[key]) continue;
+                        anchor.历日期[key] = source.date[key];
+                        summary.changed = true;
+                    }
+                }
                 if (anchor.楼层 !== source.floor) { anchor.楼层 = source.floor; summary.remapped++; summary.changed = true; }
                 if ((legacyResign || anchor.来源指纹 !== source.fingerprint) && source.fingerprint && anchor.来源指纹 !== source.fingerprint) { anchor.来源指纹 = source.fingerprint; summary.resigned = (summary.resigned || 0) + 1; summary.changed = true; }
                 if (entry.来源状态) { delete entry.来源状态; summary.changed = true; }

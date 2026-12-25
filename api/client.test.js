@@ -199,14 +199,51 @@ test('a requester assembling messages uses the shared setting in effect at its a
 
 const { createTheaterGeneration } = await import('../business/theater/generation.js');
 const { buildWriteMessages, buildBeautifyMessages } = await import('../business/theater/prompts.js');
+const { createApiEditorActions } = await import('../runtime/api-editor.js');
+const presetEditor = createApiEditorActions({
+    getSettings: () => settings, saveSettings: async () => {}, validateAdditional: apiSettings.parseAdditionalParams,
+});
 const theaterMessages = [{ role: 'user', content: '独立短篇' }];
 function resetRoutes() {
-    Object.assign(settings, { apiUrl: 'https://content.fixture/v1', apiKey: 'content-key', apiModel: 'content-model', apiAdditionalParams: '', apiExcludeParams: [], apiTimeoutSec: 180, apiStream: false, apiPresets: [], theaterPresetId: '', utilityPresetId: '' });
+    Object.assign(settings, { apiUrl: 'https://content.fixture/v1', apiKey: 'content-key', apiModel: 'content-model', apiAdditionalParams: '', apiExcludeParams: [], apiTimeoutSec: 180, apiStream: false, apiPresets: [], apiPresetActiveId: '', theaterPresetId: '', utilityPresetId: '' });
 }
+
+test('a shared preset replacement reaches the next content, mechanical and theater requests', async () => {
+    resetRoutes();
+    const id = await presetEditor.create('共享', {
+        url: 'https://first.fixture/v1', key: 'first-key', model: 'first-model',
+        spAdditionalParams: '{"temperature":0.25}',
+    });
+    await presetEditor.select('content', id);
+    await presetEditor.select('utility', id);
+    await client.callCustomApi(globalThis.promptTestContext, 'task', apiSettings.loadCfg());
+    assert.equal(requests.at(-1).model, 'first-model');
+
+    // 千千结保存时替换共享记录，保留构画专属参数。
+    settings.apiPresets = [{
+        ...settings.apiPresets[0], url: 'https://second.fixture/v1', key: 'second-key', model: 'second-model',
+        qqjTemperature: 0, qqjAdditionalParams: '{"temperature":0.9}',
+    }];
+    const start = requests.length;
+    await client.callCustomApi(globalThis.promptTestContext, 'task', apiSettings.loadCfg());
+    await client.callMemoryApi(theaterMessages);
+    await client.callTheaterApi(theaterMessages);
+    const sent = requests.slice(start);
+    assert.deepEqual(sent.map(r => r.model), ['second-model', 'second-model', 'second-model']);
+    for (const request of sent) {
+        assert.equal(request.custom_url, 'https://second.fixture/v1');
+        assert.equal(JSON.parse(request.custom_include_headers).Authorization, 'Bearer second-key');
+        assert.equal(JSON.parse(request.custom_include_body).temperature, 0.25);
+    }
+    await presetEditor.select('content', '');
+    assert.equal(apiSettings.loadCfg().model, 'content-model');
+    assert.equal(apiSettings.loadTheaterCfg().model, 'content-model');
+    assert.equal(apiSettings.loadUtilityCfg().model, 'second-model');
+});
 
 test('theater defaults to the saved content route and leaves the utility route independent', async () => {
     resetRoutes();
-    const id = apiSettings.upsertApiPreset('机械', { url: 'https://utility.fixture/v1', key: 'utility-key', model: 'utility-model' });
+    const id = await presetEditor.create('机械', { url: 'https://utility.fixture/v1', key: 'utility-key', model: 'utility-model' });
     settings.utilityPresetId = id;
     await client.callTheaterApi(theaterMessages);
     assert.equal(requests.at(-1).reverse_proxy, 'https://content.fixture/v1');
@@ -218,8 +255,10 @@ test('theater defaults to the saved content route and leaves the utility route i
 
 test('theater selected preset reaches final transport with its additional, excluded, streaming and timeout parameters', async t => {
     resetRoutes();
+    let debug;
+    client.bindApiClient({ setLastDebugPayload: value => { debug = value; } });
     const preset = { url: 'https://theater.fixture/v1', key: 'theater-key', model: 'theater-model', spAdditionalParams: '{"temperature":0,"max_tokens":987,"top_p":0.8}', excludeParams: ['frequency_penalty', 'top_p'], timeoutSec: 27, stream: true };
-    settings.theaterPresetId = apiSettings.upsertApiPreset('小剧场', preset);
+    settings.theaterPresetId = await presetEditor.create('小剧场', preset);
     const timeouts = [];
     const originalTimeout = globalThis.setTimeout;
     t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => { timeouts.push(ms); return originalTimeout(fn, ms, ...args); });
@@ -230,6 +269,8 @@ test('theater selected preset reaches final transport with its additional, exclu
     assert.deepEqual(JSON.parse(sent.custom_include_headers), { Authorization: 'Bearer theater-key' });
     assert.equal(sent.model, 'theater-model');
     assert.deepEqual(JSON.parse(sent.custom_include_body), { temperature: 0, max_tokens: 987 });
+    assert.equal(debug.outputLimit, 987);
+    assert.equal(debug.outputLimitOmitted, false);
     assert.equal(sent.stream, true);
     assert.equal('frequency_penalty' in sent, false);
     assert.ok(timeouts.includes(27000));
@@ -238,19 +279,20 @@ test('theater selected preset reaches final transport with its additional, exclu
 
 test('theater reads saved preset changes on the next dispatch and follows content after deletion or invalid selection', async () => {
     resetRoutes();
-    const id = apiSettings.upsertApiPreset('小剧场', { url: 'https://first.fixture/v1', key: 'first-key', model: 'first-model' });
+    const id = await presetEditor.create('小剧场', { url: 'https://first.fixture/v1', key: 'first-key', model: 'first-model' });
     settings.theaterPresetId = id;
     await client.callTheaterApi(theaterMessages);
     assert.equal(requests.at(-1).model, 'first-model');
-    apiSettings.upsertApiPreset('改名后', { url: 'https://second.fixture/v1', key: 'second-key', model: 'second-model' }, id);
+    await presetEditor.save({ kind: 'preset', presetId: id }, { url: 'https://second.fixture/v1', key: 'second-key', model: 'second-model' }, '改名后');
     await client.callTheaterApi(theaterMessages);
     assert.equal(requests.at(-1).reverse_proxy, 'https://second.fixture/v1');
     assert.equal(requests.at(-1).model, 'second-model');
-    apiSettings.deleteApiPreset(id);
+    await presetEditor.remove(id);
     assert.equal(settings.theaterPresetId, '');
     await client.callTheaterApi(theaterMessages);
     assert.equal(requests.at(-1).model, 'content-model');
-    for (const invalid of ['missing', apiSettings.upsertApiPreset('缺密钥', { url: 'https://invalid.fixture/v1', key: '', model: 'invalid-model' })]) {
+    settings.apiPresets.push({ id: 'incomplete', name: '缺密钥', url: 'https://invalid.fixture/v1', key: '', model: 'invalid-model' });
+    for (const invalid of ['missing', 'incomplete']) {
         settings.theaterPresetId = invalid;
         await client.callTheaterApi(theaterMessages);
         assert.equal(requests.at(-1).model, 'content-model');
@@ -260,7 +302,7 @@ test('theater reads saved preset changes on the next dispatch and follows conten
 test('valid theater preset works without a content API connection', async () => {
     resetRoutes();
     settings.apiUrl = ''; settings.apiKey = '';
-    settings.theaterPresetId = apiSettings.upsertApiPreset('独立', { url: 'https://independent.fixture/v1', key: 'independent-key', model: 'independent-model' });
+    settings.theaterPresetId = await presetEditor.create('独立', { url: 'https://independent.fixture/v1', key: 'independent-key', model: 'independent-model' });
     assert.equal(await client.callTheaterApi(theaterMessages), 'fixture reply');
     assert.equal(requests.at(-1).reverse_proxy, 'https://independent.fixture/v1');
     assert.equal(requests.at(-1).model, 'independent-model');
@@ -268,17 +310,19 @@ test('valid theater preset works without a content API connection', async () => 
 
 test('theater generation and regeneration read the current route separately for writing and beautifying', async () => {
     resetRoutes();
-    const id = apiSettings.upsertApiPreset('写作', { url: 'https://write.fixture/v1', key: 'write-key', model: 'write-model' });
+    const id = await presetEditor.create('写作', { url: 'https://write.fixture/v1', key: 'write-key', model: 'write-model' });
     settings.theaterPresetId = id;
     const generate = createTheaterGeneration({ write: client.callTheaterApi, beautify: client.callTheaterApi, buildWriteMessages, buildBeautifyMessages, sanitize: value => value, plainTextFallback: value => value });
     for (const input of ['初次要求', '沿用要求重新生成']) {
         completion = '离线正文';
-        apiSettings.upsertApiPreset('写作', { url: 'https://write.fixture/v1', key: 'write-key', model: 'write-model' }, id);
+        await presetEditor.save({ kind: 'preset', presetId: id }, { url: 'https://write.fixture/v1', key: 'write-key', model: 'write-model' }, '写作');
         const start = requests.length;
         const result = await generate(input, { userName: '用户', charName: '角色', onStage(stage) {
             if (stage === '渲染') {
                 completion = '<div class="sp-theater-prose"><p>离线正文</p></div>';
-                apiSettings.upsertApiPreset('美化', { url: 'https://beautify.fixture/v1', key: 'beautify-key', model: 'beautify-model' }, id);
+                Object.assign(settings.apiPresets.find(preset => preset.id === id), {
+                    name: '美化', url: 'https://beautify.fixture/v1', key: 'beautify-key', model: 'beautify-model',
+                });
             }
         } });
         assert.equal(requests.length, start + 2);
@@ -347,8 +391,8 @@ test('excluded advanced parameters stay excluded and explicit reasoning values r
 
 test('content utility and theater use their current models through the same reasoning compatibility', async () => {
     resetRoutes(); settings.apiModel = 'gpt-6-luna'; settings.apiAdditionalParams = '';
-    settings.utilityPresetId = apiSettings.upsertApiPreset('机械', { ...cfg, model: 'openai/gpt-5.2', stream: true });
-    settings.theaterPresetId = apiSettings.upsertApiPreset('剧场', { ...cfg, model: 'o3-mini', spAdditionalParams: '{"temperature":0}' });
+    settings.utilityPresetId = await presetEditor.create('机械', { ...cfg, model: 'openai/gpt-5.2', stream: true });
+    settings.theaterPresetId = await presetEditor.create('剧场', { ...cfg, model: 'o3-mini', spAdditionalParams: '{"temperature":0}' });
     const start = requests.length;
     await client.callCustomApi(globalThis.promptTestContext, 'offline task', apiSettings.loadCfg());
     await client.callMemoryApi(theaterMessages);

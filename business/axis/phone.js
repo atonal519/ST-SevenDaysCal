@@ -8,7 +8,7 @@ import { hasLegacyChatStorage } from '../../runtime/chat-storage.js';
 function axisAnchor(record, chatId, calendar) {
     if (record?.state === 'auto' || (record?.state !== 'set' && !record?.anchor)) return null;
     if (record.anchor?.chatId != null && String(record.anchor.chatId) !== String(chatId)) return null;
-    const local = normalizeChatAnchor(record, chatId, calendar);
+    const local = normalizeChatAnchor(record, chatId);
     if (!local) return null;
     const { year, month, day, eraLabel } = local;
     const days = daysInMonth(calendar, month);

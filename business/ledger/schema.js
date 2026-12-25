@@ -1,3 +1,18 @@
+// 标题可以重复。只有同一次来源、同类、同一组人物的同名事件才去重。
+export function sameLedgerEpisode(left, right) {
+    const title = row => normGist(row.事由);
+    const people = row => JSON.stringify([...(row.牵扯 || [])].sort());
+    if (title(left) !== title(right) || left.类型 !== right.类型 || people(left) !== people(right)) return false;
+    const a = left.起始锚, b = right.起始锚;
+    if (a?.来源指纹 && b?.来源指纹) return a.来源指纹 === b.来源指纹;
+    if (String(a?.楼层 ?? '') !== String(b?.楼层 ?? '')) return false;
+    const x = a?.历日期, y = b?.历日期;
+    if (!x || !y) return !x && !y;
+    return +x.month === +y.month && +x.day === +y.day
+        && (x.year == null || y.year == null || +x.year === +y.year)
+        && (!x.eraLabel || !y.eraLabel || x.eraLabel === y.eraLabel);
+}
+
 // 刻度 AI I/O schema：严格解析，不承担 API、存储或 UI 副作用。
 import { stripRecordWrappers } from '../utils/record-wrappers.js';
 

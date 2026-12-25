@@ -1,5 +1,5 @@
 import { createOutlineGeneration } from './generation.js';
-import { createOutlineIdentity, sameOutlineIdentity } from './identity.js';
+import { createOutlineIdentity } from './identity.js';
 import { createOutlineInjection, formatOutlinePlanningProjection, isOutlinePlanningEnabled, projectOutlineBeats } from './injection.js';
 import { createOutlineJudge } from './judge.js';
 import { createOutlineRenderer } from './render.js';
@@ -23,10 +23,8 @@ export function createOutlineFeature(env = {}) {
             outlineKey: env.keyDesc?.('outline', 'user', ''),
         });
     };
-    const isCurrent = target => sameOutlineIdentity(target, captureIdentity());
     const repository = createOutlineRepository({
         captureIdentity,
-        isCurrent,
         readStore: env.readStore,
         writeStore: env.writeStore,
         writeStoreConfirmed: env.writeStoreConfirmed,
@@ -94,16 +92,16 @@ export function createOutlineFeature(env = {}) {
         logDiagnostic: env.logDiagnostic,
         isEditing: () => editing,
         failure: (slot, target, error) => {
-            if (!isCurrent(target)) return;
+            if (!target) return;
             const key = identityKey(target); const label = slot === 'relocate' ? '面定位' : '面自动推进判定';
             setFailureNote(slot, key, `上次${label}失败：${diagnosticMessage(error)}`); renderFailureNotes();
         },
         clearFailure: (slot, target) => {
-            if (!isCurrent(target)) return;
+            if (!target) return;
             clearFailureNote(slot, identityKey(target)); renderFailureNotes();
         },
         uiFailure: (slot, target, error) => {
-            if (!isCurrent(target)) return;
+            if (!target) return;
             setFailureNote(slot, identityKey(target), UI_REFRESH_FAILURE_TEXT);
             try { renderFailureNotes(); } catch { try { ui.toast?.(UI_REFRESH_FAILURE_TEXT, true); } catch {} }
         },

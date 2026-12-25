@@ -15,6 +15,11 @@ const completeOutlineStructure = kinds => kinds.includes('beat') && kinds.includ
 // such as "记者问：" or "时间：" remains part of the current Scene.
 const OUTLINE_METADATA_HEADER_RX = /^(?:[【\[]\s*(?:人物卡|角色卡|关系卡|场景卡|伏笔卡|状态卡|状态栏)\s*[】\]]|(?:character|characters|relationship|affection|status)(?:[_-][a-z][\w-]*)*\s*[:=])$/iu;
 
+// 显式扩展字段和卡片不属于场景。对白、时间等普通冒号行是场景正文。
+function outlineMetadataLine(text) {
+    return OUTLINE_METADATA_HEADER_RX.test(text) || /^(?:未知|扩展|自定义|unknown|extra|custom)[\p{L}\d_-]*\s*[:：]/iu.test(text);
+}
+
 function parseOutlineBlock(raw, structured = false) {
     const content = stripRecordWrappers(raw, outlineAnchorKind, completeOutlineStructure);
     const lines = content.split('\n');
@@ -59,7 +64,7 @@ function parseOutlineBlock(raw, structured = false) {
             current.think = text.replace(/^Think\s*[:：]\s*/i, '').trim();
             field = 'think';
             inMetadataBlock = false;
-        } else if (isStructured && current && OUTLINE_METADATA_HEADER_RX.test(text)) {
+        } else if (isStructured && current && outlineMetadataLine(text)) {
             inMetadataBlock = true;
         } else if (isStructured && current && inMetadataBlock) {
             continue;
@@ -135,7 +140,17 @@ export function editOutlineScene(raw, index, value) {
         if (kind === 'scene') scene = i;
         else if (insert === end && (kind === 'subtext' || kind === 'think')) insert = i;
     }
-    if (scene >= 0) { if (normalized) lines[scene] = `${lines[scene].match(/^\s*/)[0]}Scene: ${normalized}`; else lines.splice(scene, 1); }
+    if (scene >= 0) {
+        let after = scene + 1;
+        while (after < end) {
+            const text = cleanOutlineLine(lines[after]);
+            if (outlineAnchorKind(text) || outlineMetadataLine(text) || text.startsWith('<')) break;
+            after++;
+        }
+        while (after > scene + 1 && !lines[after - 1].trim()) after--;
+        const update = normalized ? [lines[scene].match(/^\s*/)[0] + 'Scene: ' + normalized] : [];
+        lines.splice(scene, after - scene, ...update);
+    }
     else if (normalized) lines.splice(insert, 0, `Scene: ${normalized}`);
     return { ok: true, raw: source.slice(0, range.contentStart) + lines.join('\n') + source.slice(range.contentEnd), value: normalized };
 }
@@ -189,11 +204,6 @@ export function sameOutlineBaseline(saved, baseline) {
     if (!baseline) return false;
     const current = outlineBaseline(saved);
     return current.raw === baseline.raw && current.ts === baseline.ts && current.cursor === baseline.cursor;
-}
-
-export function shouldAdvanceOutline(answer) {
-    const text = String(answer || '').trim();
-    return /推进/.test(text) && !/(未|没|不|无)\s*推进/.test(text);
 }
 
 const OUTLINE_ADVANCE_VALUES = new Set(['推进', '未推进', '没推进', '不推进', '无推进']);

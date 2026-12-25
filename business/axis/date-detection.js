@@ -2,12 +2,12 @@ import { createGenerationDiagnosticScope, diagnosticMessage, makeDiagnosticError
 
 export const DATE_JUDGE_HISTORY_LIMIT = 3;
 export const DATE_JUDGE_PROMPT = `请暂停角色扮演，作为剧情分析助手，只做一件事：判断以上最近的对话里，故事此刻发生在哪一天。
-只回答「当前剧情日期」，格式为 M月D日（例如 3月15日）；年份不重要、无需回答。
+只回答「当前剧情日期」，格式为 M月D日（例如 3月15日）。剧情已明确年份时用「YYYY年M月D日」，未知则只写月日。
 若最近对话中并无明确日期线索、无法确定具体月日，就只回答「未知」。
 不要解释，不要输出任何多余文字。`;
 export function buildDateJudgePrompt(calendarText = '') { return calendarText ? `请暂停角色扮演，作为剧情分析助手，只做一件事：判断以上最近的对话里，故事此刻发生在哪一天。
 本世界观使用自定义历法（非公历）——${calendarText}
-只回答「当前剧情日期」，格式为「第M月D日」（M=第几个月的序号，D=该月第几日，例如第3月15日），或直接用上面列出的月名；年份不重要、无需回答。
+只回答「当前剧情日期」，格式为「第M月D日」（M=第几个月的序号，D=该月第几日，例如第3月15日），或直接用上面列出的月名。剧情已明确年份时用「YYYY年M月D日」，未知则只写月日。
 若最近对话中并无明确日期线索、无法确定具体月日，就只回答「未知」。
 不要解释，不要输出任何多余文字。` : DATE_JUDGE_PROMPT; }
 export function storyWeekdayDisplaySignature(clock) {
@@ -18,40 +18,31 @@ export function storyWeekdayDisplaySignature(clock) {
 }
 export function createDateDetectionController(options = {}) {
     let busy = false; let abortController = null; let lastWeekdayDisplaySignature;
-    const identity = () => options.identity?.() || { chatId: options.context()?.chatId || null, floor: null, swipe: null };
-    const ownerCurrent = ownerIdentity => !!ownerIdentity;
-    const current = (ctrl, _ownerIdentity, signal) => abortController === ctrl && !ctrl.signal.aborted && !signal?.aborted;
+    const identity = () => options.identity?.() || { chatId: options.context()?.chatId || null, floor: null };
+    const current = (ctrl, signal) => abortController === ctrl && !ctrl.signal.aborted && !signal?.aborted;
     const apply = (charKey, md, notify = true, ownerIdentity = null, mode = 'api', { suppressAftermath = false } = {}) => {
         if (!charKey || !md) return { status: 'unresolved' };
-        if (ownerIdentity && !ownerCurrent(ownerIdentity)) return { status: 'cancelled' };
         const calibration = options.getCalibration?.(charKey);
         if (mode === 'sdc' && calibration && ownerIdentity && Number.isInteger(calibration.floor) && calibration.floor === ownerIdentity.floor) return { status: 'calibration-held', date: md };
         const prev = options.getAnchor?.(charKey);
         if (prev && prev.month === md.month && prev.day === md.day && prev.year === md.year && prev.eraLabel === md.eraLabel) return { status: 'unchanged', date: md };
-        if (ownerIdentity && !ownerCurrent(ownerIdentity)) return { status: 'cancelled' };
         const stored = options.setAnchor?.(charKey, md.month, md.day, 'detected', { ...((mode === 'api' || mode === 'sdc' && !Number.isInteger(options.storyClock?.()?.endMeta?.weekdayIndex)) && calibration ? { calibration } : {}), year: md.year, eraLabel: md.eraLabel });
         if (!stored?.ok) { if (notify) options.toast?.('剧情日期自动保存失败，请重试', null, true); return { status: 'failed', reason: stored?.reason }; }
-        if (ownerIdentity && !ownerCurrent(ownerIdentity)) return { status: 'cancelled' };
         if (notify && options.settings?.().notifyMode === 'full') {
-            if (ownerIdentity && !ownerCurrent(ownerIdentity)) return { status: 'cancelled' };
             options.toast?.(`剧情日期已自动更新为 ${options.monthName?.(md.month)}${md.day}日 · 请注意查看`);
         }
-        if (!suppressAftermath) {
-            if (ownerIdentity && !ownerCurrent(ownerIdentity)) return { status: 'cancelled' };
-            options.aftermath?.();
-        }
+        if (!suppressAftermath) options.aftermath?.();
         return { status: 'updated', date: md };
     };
-    const applyConfirmed = async (charKey, md, ownerIdentity) => {
+    const applyConfirmed = async (charKey, md) => {
         if (!charKey || !md) return { status: 'unresolved' };
-        if (!ownerCurrent(ownerIdentity)) return { status: 'cancelled' };
         const calibration = options.getCalibration?.(charKey);
         const prev = options.getAnchor?.(charKey);
         if (prev && prev.month === md.month && prev.day === md.day && prev.year === md.year && prev.eraLabel === md.eraLabel) return { status: 'unchanged', date: md };
         const anchorOptions = { ...(calibration ? { calibration } : {}), year: md.year, eraLabel: md.eraLabel };
-        const stored = await (options.setAnchorConfirmed || options.setAnchor)?.(charKey, md.month, md.day, 'detected', anchorOptions, { ownerGuard: () => ownerCurrent(ownerIdentity) });
+        const stored = await (options.setAnchorConfirmed || options.setAnchor)?.(charKey, md.month, md.day, 'detected', anchorOptions);
         if (!(stored === true || stored?.ok === true)) return { status: 'failed', reason: stored?.reason || 'write-failed', saveResult: stored || null };
-        if (stored?.stale || !ownerCurrent(ownerIdentity)) return { status: 'committed-stale', date: md, saveResult: stored };
+        if (stored?.stale) return { status: 'committed-stale', date: md, saveResult: stored };
         return { status: 'updated', date: md, saveResult: stored };
     };
     const reland = ({ suppressAftermath = false } = {}) => {
@@ -63,7 +54,7 @@ export function createDateDetectionController(options = {}) {
         lastWeekdayDisplaySignature = nextWeekdaySignature;
         if (!usableDate) { if (weekdayDisplayChanged && !suppressAftermath) options.aftermath?.(); return { status: 'no-date', reason: 'missing-date' }; }
         const md = options.storyDate?.(); if (!md) return { status: 'no-date', reason: 'missing-date' };
-        const ownerIdentity = { ...identity(), floor: clock.floor, participantIdentity: options.captureParticipantIdentity?.() || null };
+        const ownerIdentity = { ...identity(), floor: clock.floor };
         const applied = apply(options.charKey?.(options.context()), md, true, ownerIdentity, 'sdc', { suppressAftermath });
         if (applied.status === 'failed') options.failure?.(new Error(applied.reason || '日期锚点保存失败'), ownerIdentity, '日期写入');
         else if (applied.status === 'updated' || applied.status === 'unchanged' || applied.status === 'calibration-held') options.clearFailure?.(ownerIdentity);
@@ -74,9 +65,8 @@ export function createDateDetectionController(options = {}) {
         const diagnostic = createGenerationDiagnosticScope('axis-date', { background: true });
         let generationCommitted = false;
         if (busy) return { status: 'skipped' };
-        const participantIdentity = options.captureParticipantIdentity?.() || null;
         const ctx = options.context(); const charKey = options.charKey?.(ctx); if (!charKey) return { status: 'skipped' };
-        const ownerIdentity = { ...identity(), participantIdentity };
+        const ownerIdentity = identity();
         options.clearFailure?.(ownerIdentity);
         const cfg = options.config?.();
         if (!cfg?.url || !cfg?.key) {
@@ -89,9 +79,9 @@ export function createDateDetectionController(options = {}) {
         const ctrl = new AbortController(); abortController = ctrl; busy = true;
         const remove = options.bridge?.(externalSignal, ctrl) || (() => {});
         try {
-            if (!current(ctrl, ownerIdentity, externalSignal)) return { status: 'cancelled' };
+            if (!current(ctrl, externalSignal)) return { status: 'cancelled' };
             const raw = await options.callApi(ctx, options.prompt?.() || DATE_JUDGE_PROMPT, cfg, ctx.name1 || '用户', ctx.name2 || '角色', ctrl.signal, DATE_JUDGE_HISTORY_LIMIT, { diagnosticModule: 'axis-date', diagnosticSink: diagnostic.sink });
-            if (!current(ctrl, ownerIdentity, externalSignal)) return { status: 'cancelled' };
+            if (!current(ctrl, externalSignal)) return { status: 'cancelled' };
             const md = options.parse?.(raw);
             if (!md) {
                 if (/^(?:未知|无法确定)[。.!！]?$/u.test(String(raw || '').trim())) { diagnostic.accepted({ phase: 'validation', reasonCode: 'date-explicit-unknown' }); return { status: 'unresolved' }; }
@@ -101,10 +91,10 @@ export function createDateDetectionController(options = {}) {
                 if (options.settings?.().notifyMode === 'full') options.toast?.(`剧情日期自动确认失败：${diagnosticMessage(error)}`, null, true);
                 return { status: 'failed', error };
             }
-            if (!current(ctrl, ownerIdentity, externalSignal)) return { status: 'cancelled' };
+            if (!current(ctrl, externalSignal)) return { status: 'cancelled' };
             diagnostic.accepted({ phase: 'validation', reasonCode: 'date-valid' });
             let result;
-            try { result = await applyConfirmed(charKey, md, ownerIdentity); }
+            try { result = await applyConfirmed(charKey, md); }
             catch (cause) { const status = Number(cause?.saveResult?.status ?? cause?.status); const error = makeDiagnosticError('save', { phase: 'save', ...(Number.isInteger(status) ? { status } : {}) }); if (cause?.saveResult) error.saveResult = cause.saveResult; throw diagnostic.rejected(error, { phase: 'save', reasonCode: 'date-save-failed' }); }
             if (result.status === 'failed') {
                 const status = Number(result.saveResult?.status); const error = makeDiagnosticError('save', { phase: 'save', ...(Number.isInteger(status) ? { status } : {}) }); if (result.saveResult) error.saveResult = result.saveResult;
@@ -114,7 +104,7 @@ export function createDateDetectionController(options = {}) {
             else if (result.saveResult?.commitState === 'confirmed') diagnostic.committed({ reasonCode: 'date-saved' });
             generationCommitted = true;
             if (result.status === 'committed-stale') return { status: 'cancelled', reason: 'committed-but-stale', committed: true, date: md };
-            if (!current(ctrl, ownerIdentity, externalSignal)) return { status: 'cancelled' };
+            if (!current(ctrl, externalSignal)) return { status: 'cancelled' };
             options.clearFailure?.(ownerIdentity);
             if (result.status === 'updated') {
                 if (options.settings?.().notifyMode === 'full') await runGenerationUiEffect(() => options.toast?.(`剧情日期已自动更新为 ${options.monthName?.(md.month)}${md.day}日 · 请注意查看`), { diagnostic, reasonCode: 'date-toast-failed' });
@@ -122,7 +112,7 @@ export function createDateDetectionController(options = {}) {
             }
             return ctrl.signal.aborted ? { status: 'cancelled' } : { ...result, date: md };
         } catch (error) {
-            if (abortController !== ctrl || error?.name === 'AbortError' || externalSignal?.aborted || !ownerCurrent(ownerIdentity)) return { status: 'cancelled' };
+            if (abortController !== ctrl || error?.name === 'AbortError' || externalSignal?.aborted) return { status: 'cancelled' };
             options.failure?.(error, ownerIdentity, error?.phase === 'save' ? '日期写入' : '日期判定');
             const phase = error?.phase || 'request';
             options.logDiagnostic?.(safeDiagnosticLog('axis', phase, error, { background: true })); if (options.settings?.().notifyMode === 'full') options.toast?.(`剧情日期自动确认失败：${diagnosticMessage(error)}`, null, true); return { status: 'failed', reason: phase === 'save' ? 'save' : undefined, error };

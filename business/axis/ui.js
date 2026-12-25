@@ -10,9 +10,9 @@ function displayMonthName(calendar, month, monthName) {
 
 const CN_DIGITS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
 function classicalNumber(value) {
-    const n = Number(value); if (!Number.isInteger(n) || n < 0 || n > 9999) return String(value ?? '');
+    const n = Number(value); if (!Number.isInteger(n) || n < 0 || n > 99999) return String(value ?? '');
     if (n < 10) return CN_DIGITS[n];
-    const units = ['', '十', '百', '千']; const digits = String(n).split('').map(Number); let out = '';
+    const units = ['', '十', '百', '千', '万']; const digits = String(n).split('').map(Number); let out = '';
     digits.forEach((digit, index) => {
         const pos = digits.length - index - 1;
         if (!digit) { if (out && digits.slice(index + 1).some(Boolean) && !out.endsWith('零')) out += '零'; return; }
@@ -33,6 +33,12 @@ export function formatCalendarDate({ year = null, eraLabel = '', month, day } = 
     return `${era}${y}${m}${d}日`;
 }
 
+function clockDateText(meta, calendar, monthName) {
+    // 已解析的中文纪年沿用原戳写法，日期计算仍用数值字段。
+    if (isBuiltinCalendar(calendar) && meta.year != null && /[^\s0-9０-９]\s*年/.test(meta.dateText)) return meta.dateText;
+    return formatCalendarDate(meta, calendar, monthName);
+}
+
 // 纯显示格式化：自定义历法只展示通过当前月序/日数校验的日期；
 // invalid 一律标成待确认，避免旧 raw 再把越界日期伪装成已确认值。公历仍保留旧 raw 兼容。
 export function formatStoryClockMeta(meta, escape = value => String(value ?? ''), calendar = null, monthName = (_cal, month) => `${month}月`) {
@@ -43,7 +49,7 @@ export function formatStoryClockMeta(meta, escape = value => String(value ?? '')
         }
         return escape(m?.structured ? [m.dateText || '日期待确认', m.weekdayText || '', m.time || ''].filter(Boolean).join(' ') : m?.raw || '');
     }
-    const date = m.month != null && m.day != null ? formatCalendarDate(m, calendar, monthName) : '';
+    const date = m.month != null && m.day != null ? clockDateText(m, calendar, monthName) : '';
     const weekday = m.weekdayText || '';
     const time = m.time || '';
     const human = [date, weekday, time].filter(Boolean).join(' ');
@@ -53,13 +59,12 @@ export function formatStoryClockMeta(meta, escape = value => String(value ?? '')
 // 楼内小时间条只消费统一解析的 meta，并按该楼历法格式化；不再另解析日期。
 export function formatStoryClockHeadParts({ anchor, anchorWeekday, clockMeta = null, rawStamp = '', calendar = null, monthName = (_cal, month) => `${month}月`, escapeHtml = value => String(value ?? ''), tip = '' } = {}) {
     const today = (dateText, weekday = '', title = '') => `<span class="sp-dash-sum-today"${title ? ` title="${escapeHtml(title)}"` : ''}>${escapeHtml(dateText)}${weekday ? ` ${escapeHtml(weekday)}` : ''}</span>`;
-    const dateText = value => formatCalendarDate(value, calendar, monthName);
     const fallbackWeekday = anchorWeekday || '';
-    const fallback = { todayHtml: today(dateText(anchor), fallbackWeekday), timeHtml: '' };
+    const fallback = { todayHtml: today(formatCalendarDate(anchor, calendar, monthName), fallbackWeekday), timeHtml: '' };
     if (clockMeta?.valid && clockMeta.month != null && clockMeta.day != null) {
         const weekday = clockMeta.weekdayText || fallbackWeekday;
         const timeHtml = clockMeta.time ? `<span class="sp-dash-sum-time">${escapeHtml(clockMeta.time)}</span>` : '';
-        return { todayHtml: today(dateText(clockMeta), weekday, tip), timeHtml };
+        return { todayHtml: today(clockDateText(clockMeta, calendar, monthName), weekday, tip), timeHtml };
     }
     if (!isBuiltinCalendar(calendar)) return fallback;
     if (clockMeta?.structured) {
@@ -96,7 +101,7 @@ export function createAxisUi(env = {}) {
         if (!key) return `<div class="sp-alm-today"><span class="sp-alm-today-lbl">今天</span><span class="sp-alm-today-date">${env.escapeHtml(todayText)}</span><span class="sp-alm-today-hint">无角色卡，无法钉</span></div>`;
         if (env.editing?.()) {
             const maxDim = Math.max(...cal.months.map(month => month.days));
-            const selected = env.storyCalibration?.()?.weekday;
+            const selected = wdIndex ?? env.storyCalibration?.()?.weekday;
             const monthOptions = Array.from({ length: env.monthCount(cal) }, (_, index) => {
                 const month = index + 1;
                 return `<option value="${month}" ${month === today.month ? 'selected' : ''}>${env.escapeHtml(displayMonthName(cal, month, env.monthName))}</option>`;

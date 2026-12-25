@@ -2,17 +2,17 @@ import { createGenerationDiagnosticScope, makeDiagnosticError } from '../../api/
 
 export function createTheaterController({ owners, repository, generate, current, chatId, chatRevision, names, settings, storyContext, stage, commit, error, reset } = {}) {
     let active = null;
-    const valid = owner => owners.isValid(owner, { chatId: chatId(), chatRevision: chatRevision() }) && !owner.controller.signal.aborted;
+    const valid = owner => owners.isValid(owner) && !owner.controller.signal.aborted;
     const cancellationReason = owner => owner?.cancelReason === 'user-abort' ? 'aborted' : (owner?.cancelReason || 'stale');
     async function run(input, options = {}) {
         if (active) return { status: 'skipped' };
         // 开始时固定姓名、输入和设置；生成阶段沿用这些值，故事材料在请求启动时读取。
         const frozenNames = names?.() || {};
-        const owner = owners.create('theater', { chatId: chatId(), chatRevision: chatRevision(), userName: frozenNames.userName || '用户', charName: frozenNames.charName || '角色', input: String(input || ''), templateSource: options.templateSource || null });
+        const owner = owners.create('theater', { chatId: chatId(), chatRevision: chatRevision() });
+        const draftTarget = repository.draftTarget?.(owner.chatId) ?? owner.chatId;
         owner.input = String(input || '');
         owner.userName = frozenNames.userName || '用户';
         owner.charName = frozenNames.charName || '角色';
-        owner.templateSource = options.templateSource || null;
         owner.settings = settings?.();
         const diagnostic = createGenerationDiagnosticScope('theater-generation');
         active = owner;
@@ -21,7 +21,7 @@ export function createTheaterController({ owners, repository, generate, current,
             if (!valid(owner)) return { status: 'cancelled', reason: cancellationReason(owner) };
             const piece = await generate(owner.input, { ...options, signal: owner.controller.signal, userName: owner.userName, charName: owner.charName, storyContext: owner.storyContext, settings: owner.settings, diagnosticScope: diagnostic, isCurrent: () => valid(owner), onStage: text => { if (valid(owner)) stage?.(text, owner); } });
             if (!valid(owner)) return { status: 'cancelled', reason: cancellationReason(owner) };
-            const saved = await repository.pushDraft(owner.chatId, piece);
+            const saved = await repository.pushDraft(draftTarget, piece);
             if (!saved?.ok) { const saveError = diagnostic.rejected(makeDiagnosticError('save', { phase: 'save' }), { phase: 'save', reasonCode: 'theater-draft-save-failed' }); error?.(saveError, owner); return { status: 'failed', reason: 'draft-save', error: saveError }; }
             diagnostic.committed({ reasonCode: 'theater-draft-saved' }); commit?.(piece, owner); current?.(piece, owner);
             let uiReported = false;

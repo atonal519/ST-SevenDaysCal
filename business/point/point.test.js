@@ -6,6 +6,7 @@ import { allocatePointAdultPools, parsePointAdultProof, pointTicketPlan, verifyP
 import { bindPointAdultTickets, firstPointEventBlock, mergePinnedPoints, numberedPointList, parseCalendar, parsePointEventRecord, replacePointEventBlock, serializeCalendar, stripPointAdultMetadata, validateGeneratedCalendar } from './parse.js';
 import { createPointWidgetActions } from './widget.js';
 import { buildPrompt } from './prompt.js';
+import { evaluateTaskLifecycle } from '../../runtime/task-orchestration.js';
 import { createTaskOwnerManager } from '../../runtime/task-owner.js';
 import { buildDailyMenuPrompt, createDailyMenuController, parseDailyMenu, renderDailyMenuHtml } from './daily-menu.js';
 import { __portableChatDataTestSeams, buildPortableChatPackage, createPortableImportPlan, parsePortableChatPackage } from '../../runtime/portable-chat-data.js';
@@ -997,9 +998,14 @@ function pointBoundaryHarness({ view = 'user', char = '', raw = 'StartDate: 2024
             records.set(key, value); writes.push([key, value]);
             if (persistenceFailure === 'sync') options.onPersistenceError?.();
             else if (persistenceFailure === 'rejected-promise') queueMicrotask(() => options.onPersistenceError?.());
+            else if (persistenceFailure === 'late-rejection') {
+                Promise.resolve().then(() => { throw new Error('offline'); }).catch(options.onPersistenceError);
+            }
             return { ok: true, commitState: 'local-applied', value };
         },
-        recordFailure: (_owner, operation, error) => failureNotes.push({ operation, error }), sync: () => { if (uiFailure) throw new Error('synthetic UI refresh failure'); },
+        recordFailure: (_owner, operation, error) => failureNotes.push({ operation, error }),
+        clearFailure: () => { failureNotes.length = 0; },
+        sync: () => { if (uiFailure) throw new Error('synthetic UI refresh failure'); },
         setCached: value => { state.cachedSchedule = value; }, cached: () => state.cachedSchedule, panelVisible: () => false, setBody: () => {},
         toast: () => {}, notify: () => 'off', monthName: month => `${month}月`, clearBusy: () => {}, setButton: () => {}, loading: () => '',
         evaluate: () => ({ canCleanup: true }),
@@ -1032,11 +1038,18 @@ test('a custom schedule round-trips a five-digit year and follows a month change
     const date = { year: 12345, month: 1, day: 50 };
     const raw = serializeCalendar([], null, date, cal);
     assert.deepEqual(parseCalendar(raw, cal).startDate, date);
-    assert.equal(pointScheduleNeedsDateSync(raw, date, cal), false);
-    assert.equal(pointScheduleNeedsDateSync(raw, { month: 2, day: 1 }, cal), true);
+    assert.equal(pointScheduleNeedsDateSync(raw, date), false);
+    assert.equal(pointScheduleNeedsDateSync(raw, { month: 2, day: 1 }), true);
     assert.equal(parseCalendar('StartDate: 12345-01-51', cal).startDate, null);
-    assert.equal(parseCalendar('StartDate: 12345-01-15').startDate, null);
-    assert.equal(pointScheduleNeedsDateSync('StartDate: 12345-01-15', date), false);
+});
+
+test('内置月表的五位年可读写并照常检查日程日期', () => {
+    const builtin = parseCalendar('StartDate: 12345-01-15').startDate;
+    assert.equal(builtin.getFullYear(), 12345);
+    assert.match(serializeCalendar([], null, builtin), /StartDate: 12345-01-15/);
+    assert.equal(pointScheduleNeedsDateSync('StartDate: 12345-01-15', { month: 1, day: 16 }), true);
+    assert.equal(pointScheduleNeedsDateSync('StartDate: 12345-01-15', { month: 1, day: 15 }), false);
+    assert.equal(parseCalendar('StartDate: 12345-02-29').startDate, null);
 });
 
 test('point date gate makes same month/day and never-generated user schedules zero-API no-ops', async () => {
@@ -1073,17 +1086,19 @@ test('point manual char refresh generates and writes only its own char scope', a
     assert.equal(harness.records.has('schedule:user:'), false);
 });
 
-test('point local success keeps an early host-save failure hint for sync throw and rejected promise', async () => {
-    for (const persistenceFailure of ['sync', 'rejected-promise']) {
-        const harness = pointBoundaryHarness({ persistenceFailure });
-        const result = await harness.controller.syncPointToToday(false);
-        assert.equal(result.status, 'updated', `${persistenceFailure}: local point remains usable`);
-        assert.equal(harness.writes.length, 1);
-        assert.match(harness.writes[0][1].raw, /新点/);
-        assert.equal(harness.failureNotes.length, 1, `${persistenceFailure}: save failure remains visible after successful local apply`);
-        assert.equal(harness.failureNotes[0].operation, '保存');
-    }
-});
+for (const operation of ['sync', 'generate']) {
+    test(`point ${operation} keeps the host-save failure hint after applying the local result`, async () => {
+        for (const persistenceFailure of ['sync', 'rejected-promise', 'late-rejection']) {
+            const harness = pointBoundaryHarness({ persistenceFailure });
+            const result = operation === 'sync' ? await harness.controller.syncPointToToday(false) : await harness.controller.runGenerate();
+            assert.equal(result.status, 'updated', persistenceFailure);
+            assert.equal(harness.writes.length, 1);
+            assert.match(harness.writes[0][1].raw, /新点/);
+            assert.equal(harness.failureNotes.length, 1, persistenceFailure);
+            assert.equal(harness.failureNotes[0].operation, '保存');
+        }
+    });
+}
 
 test('point sync and generation keep applied content and report UI refresh failure without a second request', async () => {
     for (const operation of ['sync', 'generate']) {
@@ -1119,13 +1134,13 @@ function pointPreflightBoundaryHarness() {
     return { controller, owners, releasePrecheck, apiCalls: () => apiCalls, switchChat() { chatId = 'B'; userName = '用户B'; charName = '角色B'; epoch++; owners.nextChatRevision(); }, changeParticipant() { userName = '用户B'; charName = '角色B'; } };
 }
 
-test('point manual preflight continues through chat and participant changes', async () => {
+test('point manual preflight stops on target change and keeps its starting participant on the same chat', async () => {
     const switched = pointPreflightBoundaryHarness();
     const oldRun = switched.controller.triggerGenerate();
     await new Promise(resolve => setImmediate(resolve));
-    switched.switchChat(); switched.releasePrecheck(true); await oldRun;
+    switched.owners.invalidateAll("chat-changed"); switched.controller.reset("chat-changed"); switched.switchChat(); switched.releasePrecheck(true); await oldRun;
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(switched.apiCalls(), 1);
+    assert.equal(switched.apiCalls(), 0);
 
     const changed = pointPreflightBoundaryHarness();
     const participantRun = changed.controller.triggerGenerate();
@@ -1152,8 +1167,8 @@ function pointLateParticipantHarness() {
         render: value => { effects.renders++; return value; }, sync: () => {}, setCached: () => { effects.cached++; }, cached: () => state.cachedSchedule,
         toast: () => { effects.toasts++; }, notify: () => 'full', monthName: month => `${month}月`, adultMode: () => 'off', abortAuto: () => {},
         setAuto: controller => controller, setSyncing: () => {}, clearBusy: () => {}, canCallback: () => true,
-        canCommit: owner => owners.isCurrent(owner, { chatId: 'same-chat', chatRevision: owners.currentChatRevision() }),
-        evaluate: ({ owner }) => ({ canCommit: owners.isCurrent(owner, { chatId: 'same-chat', chatRevision: owners.currentChatRevision() }), canCleanup: owners.isOwner(owner), canFollowup: false }),
+        canCommit: owner => owners.isCurrent(owner),
+        evaluate: ({ owner }) => ({ canCommit: owners.isCurrent(owner), canCleanup: owners.isOwner(owner), canFollowup: false }),
         followupState: ({}, _travel, _allow, _pending) => ({ canCleanup: true, canFollowup: false }),
         shouldFollowup: () => { effects.followups++; return false; },
     };
@@ -1186,4 +1201,78 @@ test('mixed可完整保存全普通新场景，票ID校验仍保持', () => {
     assert.equal(validateGeneratedCalendar(raw.replace('POINT-TICKET-2','POINT-TICKET-1'),null,{generated:true,adultMode:'mixed'}).ok,false);
     const prompt = buildPrompt('用户','角色','user',[],null,{mode:'mixed',tickets:pointTicketPlan('mixed',14)});
     assert.match(prompt,/可全部为普通事件/);
+});
+
+test('point edits follow visible numbering and keep pins, adult fields and literal text in legacy rows', () => {
+    const raw = ['<calendar_widget>', 'Day: 1', 'Event: main|坏|不完整', 'Event: main|甲|旧|早|家', 'Event：main｜乙｜旧｜晚｜屋｜true', 'Adult: true', '</calendar_widget>'].join('\n');
+    const result = editPointFields(raw, 0, 1, { desc: '$&', npcAction: '新动态' });
+    const [a, b] = parseCalendar(result.raw).days[0].events;
+    assert.equal(a.desc, '旧');
+    assert.deepEqual([b.desc, b.npcAction, b.pin, b.adult], ['$&','新动态',true,true]);
+    assert.equal(editPointDescription(raw, 0, 1, '错｜位').ok, false);
+    const quoted = raw.replace('Adult: true', '> Adult: true\n<!-- 备注\n续行 -->');
+    const changed = editPointDescription(quoted, 0, 1, '新');
+    assert.ok(changed.raw.includes('> Adult: true\n<!-- 备注\n续行 -->'));
+    assert.ok(parseCalendar(changed.raw).days[0].events[1].pin && parseCalendar(changed.raw).days[0].events[1].adult);
+    const updated = editPointFields(raw, 0, 0, { desc: '旧', npcAction: '动态' });
+    assert.equal(parseCalendar(updated.raw).days[0].events[0].npcAction, '动态');
+});
+
+test('portable chat only exports visible conversation and imported bare cards stay read-only', () => {
+    const message = { role: 'assistant', content: 'Event: main|信|核对旧信|明天|书店|', lineBaselines: [{ desc: '未展示' }], pointBaselines: ['未展示'], outlineRawToken: '未展示' };
+    const roots = { 'sp-store': { data: { 'space-chat-user': [message] } } };
+    const built = buildPortableChatPackage({ selectedModules: ['space'], roots });
+    assert.doesNotMatch(JSON.stringify(built.package), /未展示/);
+    const dashed = buildPortableChatPackage({ selectedModules: ['lines'], roots: { 'sp-store': { data: { 'dashed-user': { items: [{ text: '虚线' }] } } } } });
+    assert.ok(parsePortableChatPackage(JSON.stringify(dashed.package)).ok);
+    const imported = createPortableImportPlan({ portablePackage: built.package, selectedModules: ['space'] });
+    assert.equal(imported.replacementRoots['sp-store'].data['space-chat-user'][0].portableReadonly, true);
+    const legacy = { ...built.package, selectedModules: ['theater'], modules: { theater: { saved: [{ raw: '旧稿' }] } } };
+    assert.ok(parsePortableChatPackage(JSON.stringify(legacy)).package.modules.theater.saved[0].id);
+    for (const [key, value] of [['points', { entries: { 'schedule-user': { type: 'unknown' } } }], ['theater', { saved: [{}] }]]) {
+        const pack = { ...built.package, selectedModules: [key], modules: { [key]: value } };
+        assert.equal(parsePortableChatPackage(JSON.stringify(pack)).ok, false);
+    }
+});
+
+test('人工编辑点保留元数据之前闭合的事件包装', () => {
+    const raw = '<calendar_widget>\nDay: 1\n<event-record>Event: main|事件|旧|早|地点|动作|true</event-record>\nAdult: true\n</calendar_widget>';
+    assert.equal(editPointDescription(raw, 0, 0, '新').raw, raw.replace('|旧|', '|新|'));
+});
+
+test('旧点同步被新任务替换后返回取消，保留新任务的忙碌状态', async () => {
+    const { env } = pointControllerTestEnv();
+    const owners = createTaskOwnerManager();
+    let newer;
+    let cleared = 0;
+    const controller = createPointController({
+        ...env, owners,
+        generate: async () => {
+            newer = owners.create('point-auto', { chatId: 'chat' });
+            return 'earlier';
+        },
+        canCommit: owner => owners.isCurrent(owner),
+        followupState: owner => evaluateTaskLifecycle({ manager: owners, owner }),
+        clearBusy: () => { cleared++; },
+    });
+    const result = await controller.syncPointToToday(false);
+    assert.equal(result?.status, 'cancelled');
+    assert.equal(cleared, 0);
+    assert.equal(owners.isCurrent(newer), true);
+});
+
+test('点同步待办按聊天和轮次匹配，结束后的回调只属于最近一次任务', () => {
+    const manager = createTaskOwnerManager();
+    const owner = manager.create('point-auto', { chatId: 'chat' });
+    manager.setPending('point-auto', { targetDate: { month: 1, day: 2 } });
+    const pending = manager.peekPending(owner);
+    const state = extra => evaluateTaskLifecycle({ manager, owner, pending, ...extra });
+    assert.equal(state().canFollowup, true);
+    assert.equal(state({ chatId: 'other' }).canFollowup, false);
+    assert.equal(state({ chatRevision: manager.nextChatRevision() }).canFollowup, false);
+    manager.finish(owner);
+    assert.equal(state().canCommit, false);
+    assert.equal(state({ phase: 'callback' }).canCallback, true);
+    manager.create('point-auto', { chatId: 'chat' });
+    assert.equal(state({ phase: 'callback' }).canCallback, false);
 });

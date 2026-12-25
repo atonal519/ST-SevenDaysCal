@@ -1,12 +1,11 @@
 import { readPanelViewport, syncDialogViewport, bindOutsideClose, fitDesktopPanel } from './ui/panel-window.js';
 import { bindWindowDiagnosticControls } from './ui/window-diagnostics.js';
 import { primaryTextColor, syncUiTheme } from './utils/ui-theme.js';
+import { renderPanelTemplate } from './ui/panel-template.js';
 import { icon, setIcon } from './utils/icons.js';
 import { getContext, extension_settings, extensionNames, extensionTypes } from '../../../extensions.js';
 import { SlashCommandParser } from '../../../slash-commands/SlashCommandParser.js';
 import { SlashCommand } from '../../../slash-commands/SlashCommand.js';
-import * as worldInfoCore from '../../../world-info.js';
-import { equalsIgnoreCaseAndAccents, getCharaFilename } from '../../../utils.js';
 import * as scriptCore from '../../../../script.js';
 import { eventSource, event_types, substituteParams, saveSettingsDebounced, saveSettings as stSaveSettings, system_message_types } from '../../../../script.js';
 import * as memory from './memory.js';
@@ -23,11 +22,10 @@ import { ledgerGenerationBlock, normalizeLedgerInterval } from './business/ledge
 import * as theaterDeviceCache from './runtime/theater-device-cache.js';
 import { createTheaterHostPorts } from './runtime/theater-host-ports.js';
 import { createUserNameMask } from './ui/user-name-mask.js';
+import { createAnimaReader } from './business/memory/anima.js';
 import { selectVisibleChatHistory } from './business/lines/history.js';
 import * as snapshot from './snapshot.js';
-import { createDialogManager } from './modal.js';
-import { createApiEditorActions } from './runtime/api-editor.js';
-import { openApiPresetEditor } from './business/ui/api-preset-editor.js';
+import { bindInputKeys, createDialogManager, isComposingKey } from './modal.js';
 import { createPluginUpdates } from './runtime/plugin-updates.js';
 import { createPluginUpdatesView } from './business/ui/plugin-updates-view.js';
 import { showdown, DOMPurify } from '/lib.js';
@@ -48,29 +46,20 @@ import {
 } from './time-travel.js';
 import { escapeHtml, escapeAttr, autoGrowTextarea, cleanText } from './utils/dom.js';
 import { _cnToNumber, _CN_MONTH_ALIAS, extractDayFromTime } from './utils/cn-date.js';
-import { weatherGlyph, maskKey } from './utils/format.js';
-import { getSettings, getWrapperSettings, updateWrapperSettings, parseExcludeParams, parseAdditionalParams, loadCfg, loadUtilityCfg, loadApiPresets, fabEnabled, getLinesInterval, saveLinesInterval, getLinesMode, saveLinesMode } from './runtime/settings.js';
+import { weatherGlyph } from './utils/format.js';
+import { getSettings, getWrapperSettings, updateWrapperSettings, loadCfg, loadUtilityCfg, fabEnabled, getLinesInterval, saveLinesInterval, getLinesMode, saveLinesMode } from './runtime/settings.js';
 import { PLUGIN_ID, setProcessingPrompt } from './runtime/settings.js';
-const apiEditorActions = createApiEditorActions({ getSettings, saveSettings: saveSettingsDebounced, validateAdditional: parseAdditionalParams });
 import { BASE_PROCESSING_PROMPT } from './utils/shared-processing-prompt.js';
 import { QUICK_REPLY_SHORTCUTS, createQuickReplyShortcutSync, registerQuickReplyShortcutCommand } from './runtime/quick-reply-shortcuts.js';
-import { characterCardMatches, effectivePluginEnabled, excludedCharacterSet, isCharacterExcluded, renderCharacterExclusionRows, setCharacterExcluded as updateCharacterExcluded } from './runtime/character-exclusion.js';
+import { currentCharacterAvatar as charStableKey, characterCardMatches, effectivePluginEnabled, excludedCharacterSet, isCharacterExcluded, renderCharacterExclusionRows, setCharacterExcluded as updateCharacterExcluded } from './runtime/character-exclusion.js';
 import { postChatCompletion, callCustomApi, callMemoryApi, callTheaterApi, bindApiClient, getJailbreakPrompt, GEN_TEMPERATURE } from './api/client.js';
-import { normalizeApiUrl } from './api/sse.js';
 import { safeDiagnosticLog, diagnosticMessage, makeDiagnosticError, shouldNotifyGeneration, classifyGenerationError } from './api/diagnostics.js';
 import { readDiagnosticTrace, recordChatBoundary, shareRecentDiagnosticTrace, traceDiagnosticEvent } from './runtime/diagnostic-trace.js';
 import { buildCurrentChatDiagnosticPackage, getChatRoot, hasLegacyChatStorage, prepareNormalChatStoreForSave, refreshDiagnosticRetention, registerChatStorageContext } from './runtime/chat-storage.js';
 import { readLegacyChatReturn, applyLegacyChatReturn } from './runtime/legacy-chat-return.js';
 import { decodeStoreRoot } from './runtime/store-codec.js';
-import {
-    PORTABLE_CHAT_MAX_BYTES,
-    PORTABLE_MODULES,
-    buildPortableChatPackage,
-    createPortableImportPlan,
-    parsePortableChatPackage,
-    portableModuleLabel,
-    rebasePortableImportPlan,
-} from './runtime/portable-chat-data.js';
+import { rebasePortableImportPlan } from './runtime/portable-chat-data.js';
+import { createPortableChatActions, createPortableImportOverlay } from './ui/portable-chat.js';
 import { normalizeTagRules } from './utils/tag-names.js';
 import { ADULT_MODES, ADULT_MODE_LABELS, adultModeForCharacter } from './business/lines/adult.js';
 import { NARRATIVE_PACE_VALUES, readNarrativePacePreference, saveNarrativePacePreference } from './business/narrative-preferences.js';
@@ -112,7 +101,6 @@ import {
     calMonthName,
     calHasEra,
     CALENDAR_LIMITS,
-    CALENDAR_TEMPLATE_NAME_LENGTH,
     cloneCalDesc,
     validateCalendarDesc,
     loadCalendarTemplates,
@@ -192,7 +180,7 @@ import { pointTicketPlan } from './business/point/adult.js';
 // ledger 选择器保持纯逻辑；到期/距今口径经 bindLedgerSelect 注入。
 import { bindLedgerSelect, selectLedgerForInject } from './business/ledger/select.js';
 import { bindLedgerDate, ledgerDaysSince, ledgerDueInfo, listJudgeableLedger, fmtLedgerForJudge } from './business/ledger/date.js';
-import { bindLedgerSchema, splitCnList, normGist, parseLedgerCapture as parseLedgerCaptureSchema, parseLedgerCaptureDetailed, parseLedgerJudge as parseLedgerJudgeSchema } from './business/ledger/schema.js';
+import { bindLedgerSchema, splitCnList, normGist, parseLedgerCaptureDetailed, parseLedgerJudge as parseLedgerJudgeSchema } from './business/ledger/schema.js';
 import { createLedgerInjectionController } from './business/ledger/inject.js';
 import { createLedgerJudgeController } from './business/ledger/judge.js';
 import { createLedgerInlineRenderer } from './business/ledger/inline.js';
@@ -215,24 +203,24 @@ import { captureQianQianJieHostIdentity, createQianQianJieMemoryAccess, qianQian
 import { createTaskOwnerManager } from './runtime/task-owner.js';
 import { evaluateTaskLifecycle } from './runtime/task-orchestration.js';
 import { parseLines as parseCanonicalLines, TERMINAL_LINE_STAGES } from './business/lines/schema.js';
-import { buildLinesPrompt as buildCanonicalLinesPrompt } from './business/lines/prompt.js';
+import { applyLineWritingStyle, buildLinesPrompt as buildCanonicalLinesPrompt } from './business/lines/prompt.js';
 import { LINE_DIRECTION_LABELS, LINE_DIRECTION_VALUES, normalizeLineDirection } from './business/lines/direction.js';
 import { createAdvanceStrategy } from './business/lines/strategy.js';
 import { createLinesFeature, linesGenerationFailureText } from './business/lines/feature.js';
 import { syncVectorGlyphTheme } from './business/lines/vectors/glyph.js';
 import { createOutlineFeature } from './business/outline/feature.js';
-import { normalizeSpaceHistory } from './business/space/schema.js';
 import { createSpaceFeature } from './business/space/feature.js';
 import { selectCoordinateReference, selectTheaterReference } from './business/space/material-references.js';
 import { getSpaceChatPlaceholder } from './business/space/prompts.js';
 import { pointRawToken } from './business/space/schema.js';
 import { createChatAnchorRepository } from './runtime/chat-date-anchor.js';
-import {
-    initializeWorldInfoSelection,
-    mergeWorldInfoSelection,
-    normalizeWorldInfoSelectionBucket,
-    worldInfoSelectionAllows,
-} from './runtime/world-info-selection.js';
+import { getAllWorldNames } from './runtime/world-info-books.js';
+import { createWorldInfoReader } from './business/memory/world-info-context.js';
+import { createWorldInfoSettings } from './ui/world-info-settings.js';
+import { bindCalendarManagerEvents } from './ui/calendar-manager-events.js';
+import { createApiSettings } from './ui/api-settings.js';
+
+const { worldInfoGlobalScanData, buildWorldInfoContext } = createWorldInfoReader(showToast);
 
 // 坐标与楼内框各自持有唯一 runtime 句柄。
 let coordinateRuntime = null;
@@ -267,6 +255,7 @@ import {
     batchBarHtml, BATCH_SCOPES, batchScopeIds, execBatch, renderLedgerSheet, renderLedgerControls,
 } from './business/ledger/render.js';
 import { formatLedgerList } from './business/ledger/inline.js';
+import { createRecommendationDialog } from './ui/point/recommendation-dialog.js';
 import { createDailyMenuController, DEFAULT_DAILY_MENU_IMAGE_RULES, parseDailyMenu } from './business/point/daily-menu.js';
 import { createDailyMenuImageController, dailyMenuContentKey } from './business/point/daily-menu-images.js';
 import { disposeDailyMenuImages, refreshDailyMenuImageDrawer, renderDailyMenuView, setDailyMenuImageExpanded, showDailyMenuImageError } from './ui/point/daily-menu-images.js';
@@ -459,7 +448,6 @@ bindStoreViewFallback(() => currentView, () => charViewName);
 
 const chatAnchorRepository = createChatAnchorRepository({
     chatId: () => getContext()?.chatId,
-    calendar: loadCalDesc,
     read: () => readStore(keyDesc('date-anchor', 'user', '')),
     write: value => writeStore(keyDesc('date-anchor', 'user', ''), value),
     writeConfirmed: (value, options) => writeStoreConfirmed(keyDesc('date-anchor', 'user', ''), value, options),
@@ -485,7 +473,6 @@ const axisDateActions = createAxisDateActions({
     pending: () => chatAnchorRepository.pending(),
     weekday: (month, day, ref, cal) => almWeekdayFor(month, day, ref, cal),
     floor: () => latestStoryOwnerIdentity().floor,
-    chatId: () => latestStoryOwnerIdentity().chatId,
     swipe: () => latestStoryOwnerIdentity().swipe,
     confirm: spConfirm,
     aftermath: () => runAnchorAftermath(),
@@ -543,9 +530,6 @@ const pointActions = createPointActions({
     syncLatestScheduleBlock,
     showToast,
     confirm: spConfirm,
-    chatId: () => getContext().chatId,
-    captureParticipantIdentity,
-    sameParticipantIdentity,
 });
 const applyPointWidget = createPointWidgetActions({
     firstPointEventBlock,
@@ -555,9 +539,6 @@ const applyPointWidget = createPointWidgetActions({
     writeStore,
     replaceNthEventLine,
     getUserName: () => getContext().name1 || '用户',
-    chatId: () => getContext().chatId,
-    captureParticipantIdentity,
-    sameParticipantIdentity,
     pointRawToken,
     selectOwner: options => selectPointWidgetOwner(options),
     currentView: () => currentView,
@@ -607,7 +588,6 @@ const pointController = createPointController({
         return snapshot;
     },
     captureParticipantIdentity,
-    sameParticipantIdentity,
     key: (...args) => getCacheKey(...args),
     read: readStore,
     write: writeStore,
@@ -624,12 +604,12 @@ const pointController = createPointController({
     setChar: value => { charViewName = value; },
     setCached: html => { pointState.cachedSchedule = html; },
     notify: () => getSettings().notifyMode,
-    canCommit: (owner, travel) => evaluateTaskLifecycle({ manager: pointTaskOwners, owner, chatId: getContext().chatId, chatRevision: pointTaskOwners.currentChatRevision(), signal: travel?.signal, pluginEnabled: pluginEnabled() }).canCommit,
+    canCommit: (owner, travel) => evaluateTaskLifecycle({ manager: pointTaskOwners, owner, signal: travel?.signal, pluginEnabled: pluginEnabled() }).canCommit,
     editing: () => manualEditing.point,
     adultMode: identity => getAdultMode(identity?.characterKey || charStableKey(getContext())),
     bindAdult: bindPointAdultTickets,
     logDiagnostic: diagnostic => console.warn('[SP point failure]', diagnostic),
-    canCallback: owner => evaluateTaskLifecycle({ manager: pointTaskOwners, owner, chatId: getContext().chatId, chatRevision: pointTaskOwners.currentChatRevision(), pluginEnabled: pluginEnabled(), phase: 'callback' }).canCallback,
+    canCallback: owner => evaluateTaskLifecycle({ manager: pointTaskOwners, owner, pluginEnabled: pluginEnabled(), phase: 'callback' }).canCallback,
     setView,
     showEmpty: showEmptyGenerate,
     escape: text => escapeHtml(text),
@@ -725,6 +705,22 @@ const wardrobeImageController = createWardrobeImageController({
     },
     toast: showToast,
 });
+const recommendationHost = { getRoot: () => _spDialogShadow, getTheme: () => currentTheme };
+const { render: renderDailyMenuCard, open: openDailyMenuDialog, bind: bindDailyMenuDialogEvents } = createRecommendationDialog({
+    ...recommendationHost, kind: 'daily-menu', title: '今天吃点啥', indexKey: 'menuImageIndex',
+    read: () => readStore(keyDesc('daily-menu', 'user', '')),
+    getController: () => dailyMenuController, imageController: dailyMenuImageController,
+    renderView: renderDailyMenuView, disposeImages: disposeDailyMenuImages, setExpanded: setDailyMenuImageExpanded,
+    refreshDrawer: refreshDailyMenuImageDrawer, showImageError: showDailyMenuImageError,
+});
+const { render: renderWardrobeCard, open: openWardrobeDialog, bind: bindWardrobeDialogEvents } = createRecommendationDialog({
+    ...recommendationHost, kind: 'wardrobe', title: '今天穿点啥', indexKey: 'wardrobeImageIndex',
+    read: () => readStore(keyDesc('wardrobe', 'user', '')),
+    getController: () => wardrobeController, imageController: wardrobeImageController,
+    renderView: renderWardrobeView, disposeImages: disposeWardrobeImages, setExpanded: setWardrobeImageExpanded,
+    refreshDrawer: refreshWardrobeImageDrawer, showImageError: showWardrobeImageError,
+});
+
 const pointInlineRenderer = createPointInlineRenderer({
     settings: getSettings,
     readRaw: () => readCacheRaw(getCacheKey('user', '')),
@@ -779,12 +775,10 @@ const ledgerCaptureController = createLedgerCaptureController({
     today: almTodayAnchor,
     appendTravel: appendTravelPromptContext,
     callApi: callCustomApi,
-    parseCapture: parseLedgerCaptureSchema,
     parseCaptureDetailed: parseLedgerCaptureDetailed,
     captureState: ledger.getCaptureState,
     listEntries: options => ledger.listEntries(options),
     normGist,
-    addAtomic: ledger.addEntriesAtomic,
     applyAtomic: (plan, owner) => ledger.applyCapturePlanAtomic(plan, owner),
     bridge: bridgeAbortSignal,
     confirm: spConfirm,
@@ -792,7 +786,6 @@ const ledgerCaptureController = createLedgerCaptureController({
     settings: getSettings,
     refresh: () => ledgerInjectionController.refresh(),
     refreshInline: refreshInlineWindow,
-    render: () => { if (axisState.almanacMode && axisState._almanacSheet === 'ledger') renderAlmanacPanel(); },
     setProgress: () => { if (axisState.almanacMode) renderAlmanacPanel(); },
 });
 const reconcileLedgerSources = async (owner = null) => {
@@ -964,6 +957,7 @@ bindAxisAnchor({
 // ledger 暗账页渲染注入：render.js 的行/编辑/批量需本文件宿主的 shadow 查询/提示/确认/主楼同步/
 // 面板重绘/标注间隔与忙碌态。isCapturingLedger/isJudgingLedger 经 controller getter 读取实时状态。
 bindLedgerRender({
+    refreshLedger: () => { refreshLedgerInjection(); refreshInlineWindow(true); },
     $in,
     showToast,
     splitCnList,
@@ -1046,7 +1040,6 @@ const axisActions = createAxisActions({
     load: loadAlmanac, save: saveAlmanacItems, confirm: spConfirm, toast: showToast,
     render: deferredRenderAlmanacPanel, sync: syncLatestAlmanacBlock, clear: () => $inAll('#sp-almanac-wrap .sp-alm-cell-linked').removeClass('sp-alm-cell-linked'),
     calendar: loadCalDesc, month: almCalMonth, clamp: almClampInt, yearLength: calYearLen, dayOfYear: almDayOfYear, monthDayFromDoy: almMonthDayFromDoy,
-    chatId: () => getContext().chatId, captureParticipantIdentity, sameParticipantIdentity,
 });
 const axisCalendarActions = createAxisCalendarActions({
     selectedDay: () => axisState._almanacCalDay,
@@ -1088,16 +1081,14 @@ const axisGenerationController = createAxisGenerationController({
     missingChat: () => showToast('请先打开一个聊天', null, true),
     confirm: () => spConfirm({ title: '重新生成节日', body: '将按当前世界观重新铺一整年的既定日期。已锁定的条目和你手动添加的日期会保留，未锁定的 AI 条目会被替换。', confirmText: '生成', cancelText: '取消' }),
     captureParticipantIdentity,
-    sameParticipantIdentity,
 });
 const axisTransactionController = createAxisTransactionController({
     chatId: () => getContext().chatId, items: loadAlmanac, conflicts: calendarConflicts, charKey: () => charStableKey(getContext()), anchor: () => chatAnchorRepository.get(),
-    monthCount: cal => calMonthCount(cal), monthDays: (cal, month) => calMonthDays(cal, month), choose: options => customDialog.choose(options), writeBatch: entries => store.writeBatch(entries), setAnchor: (key, month, day) => setDateAnchor(key, month, day),
-    syncAlmanac: syncLatestAlmanacBlock, syncSchedule: syncLatestScheduleBlock, pluginEnabled, readCal: () => readStore(getCalDescKey()), readItems: () => readStore(getAlmanacKey())?.items,
+    monthCount: cal => calMonthCount(cal), monthDays: (cal, month) => calMonthDays(cal, month), choose: options => customDialog.choose(options), writeBatch: entries => store.writeBatch(entries), setAnchor: setDateAnchor,
+    syncAlmanac: syncLatestAlmanacBlock, pluginEnabled, readCal: () => readStore(getCalDescKey()), readItems: () => readStore(getAlmanacKey())?.items,
     bindings: calendarTemplateBindings, bindingKey: calendarBindingKey, cards: currentCharacterCards, templates: loadCalendarTemplates, clone: cloneCalDesc, saveCal: saveCalDesc, saveSettings: saveSettingsDebounced,
     calendarChanged: () => refreshStoryClockInjection(),
     render: () => { if (axisState.almanacMode) renderAlmanacPanel(); }, notifyMode: () => getSettings().notifyMode, toast: showToast,
-    captureParticipantIdentity, sameParticipantIdentity,
 });
 const renderCalendarManager = axisCalendarManager.renderCalendarManager;
 const refreshCalendarManager = axisCalendarManager.refreshCalendarManager;
@@ -1223,7 +1214,7 @@ const dateDetectionController = createDateDetectionController({
     bridge: bridgeAbortSignal,
     getAnchor: getDateAnchor,
     setAnchor: setDateAnchor,
-    setAnchorConfirmed: (_charKey, month, day, source, anchorOptions, persistenceOptions) => chatAnchorRepository.setConfirmed(month, day, source, anchorOptions, persistenceOptions),
+    setAnchorConfirmed: (_charKey, month, day, source, anchorOptions) => chatAnchorRepository.setConfirmed(month, day, source, anchorOptions),
     settings: getSettings,
     monthName: month => calMonthName(loadCalDesc(), month),
     toast: showToast,
@@ -1238,8 +1229,6 @@ const dateDetectionController = createDateDetectionController({
     },
     logDiagnostic: diagnostic => console.warn('[SP axis failure]', diagnostic),
     aftermath: () => runAnchorAftermath(),
-    captureParticipantIdentity,
-    sameParticipantIdentity,
 });
 const applyDetectedDate = (charKey, md, { notify = true } = {}) => dateDetectionController.apply(charKey, md, notify);
 const relandStoryClockAnchor = options => dateDetectionController.reland(options);
@@ -1257,7 +1246,7 @@ const timeTravel = createTimeTravelController({
         const floor = chat[Number(messageId)];
         const floorCalendar = calendarForStoryFloor(Number(messageId)) || cal;
         const clock = parseStoryClockPure(floor?.mes || '', floorCalendar);
-        const clockDate = clock.endMeta?.date || clock.startMeta?.date || parseJudgedDate(clock.end, floorCalendar) || parseJudgedDate(clock.start, floorCalendar);
+        const clockDate = !clock.duplicate && (clock.endMeta?.date || clock.startMeta?.date);
         const key = buildDateRenderKey(messageId);
         if (clockDate) {
             const applied = applyDetectedDate(charStableKey(getContext()), clockDate, { notify: false });
@@ -1453,8 +1442,8 @@ async function startTimeTravel(targetDate) {
     const run = {
         id: ++_timeTravelSelectionSeq,
         chatId: initialChatId,
-        sourceDate: { month: sourceDate.month, day: sourceDate.day },
-        targetDate: { month: validTarget.month, day: validTarget.day },
+        sourceDate: { ...sourceDate },
+        targetDate: { ...validTarget },
     };
     _activeTimeTravelSelection = run;
     let selectedValue = 'none';
@@ -1590,10 +1579,8 @@ function cancelTimeTravelForDeletion() {
 
 function appendTravelPromptContext(prompt, travelContext = null) {
     if (!travelContext || travelContext.feedback !== 'time-travel') return prompt;
-    const target = travelContext.targetDate;
-    const targetText = target && Number.isInteger(Number(target.month)) && Number.isInteger(Number(target.day))
-        ? `目标日期：${target.month}月${target.day}日`
-        : '';
+    const date = formatTravelDate(travelContext.targetDate, loadCalDesc());
+    const targetText = date ? '目标日期：' + date : '';
     return [prompt, travelContext.promptAddon, targetText].filter(Boolean).join('\n\n');
 }
 
@@ -1790,6 +1777,9 @@ const customDialog = createDialogManager({
     subscribeContextChange: subscribePanelChatChange,
 });
 
+const { renderWiList, renderWiExcludeList } = createWorldInfoSettings({ $in, $inAll });
+const { renderApiPresetList, bindApiPresetEvents } = createApiSettings({ $in, customDialog });
+
 // 本机 manifest 只读一次；不阻塞主窗，首开设置会等待同一 Promise 后检查更新。
 const pluginUpdatesReady = fetch(new URL('manifest.json', import.meta.url), { credentials: 'same-origin' })
     .then(async response => {
@@ -1856,7 +1846,7 @@ let outlineMode         = false;
 let linesMode           = false;
 const manualEditing = { point: false, lines: false, outline: false };
 const linesMemoryPreflightErrorHtml = message => `<div class="sp-error">${icon("alert-circle")}<p>${escapeHtml(message || '记忆读取失败，请重试')}</p><button class="sp-gen-btn" id="sp-gen-lines-now">重新生成线</button></div>`;
-// 线·swipe 重算：楼层单调递增闸（区分真·新楼层 vs swipe/历史重渲染），及"待重算 swipe"标记。
+// 线区分新楼、滑动候选和历史重渲染。
 const linesFeature = createLinesFeature({
     jumpHint: () => SP_JUMP_HINT_LINES,
     get stageColors() { return STAGE_COLORS; },
@@ -1864,7 +1854,6 @@ const linesFeature = createLinesFeature({
     cacheKey: () => getLinesCacheKey(), chatId: () => getContext().chatId,
     boundaryEpoch: () => chatBoundaryEpoch,
     participantIdentity: captureParticipantIdentity,
-    sameParticipantIdentity,
     contextSnapshot: captureGenerationContext,
     isEditing: () => manualEditing.lines,
     readSaved: () => readStore(getLinesCacheKey()) || {},
@@ -1885,14 +1874,6 @@ const linesFeature = createLinesFeature({
     chat: () => getContext().chat, lastAssistant: () => snapshotLastAssistant(getContext().chat),
     dayAnchor: () => { try { const md = almTodayAnchor(); return md && Number.isFinite(+md.month) && Number.isFinite(+md.day) ? `${+md.month}-${+md.day}` : null; } catch { return null; } },
     dayAdvance: createAdvanceStrategy,
-    swipeEnv: {
-        loadConfig: loadCfg, chatId: () => getContext().chatId,
-        swipeId: mesId => getContext().chat?.[mesId]?.swipe_id ?? 0,
-        key: () => getLinesCacheKey(), readCurrent: () => readStore(getLinesCacheKey())?.raw || '',
-        previousBaseline: _prevAiFloorLines,
-        writeStore, syncInline: syncLatestInlineBlock,
-        render: () => {},
-    },
     widgetEnv: {
         key: () => getLinesCacheKey(), read: key => readStore(key), write: (key, value) => writeStore(key, value),
         fail: message => showToast(message, null, true), refresh: () => {},
@@ -1926,7 +1907,6 @@ const linesFeature = createLinesFeature({
         readSaved: () => readStore(getLinesCacheKey()),
     readSavedAt: key => readStore(key) || {},
         participantIdentity: captureParticipantIdentity,
-        sameParticipantIdentity,
         contextSnapshot: ctx => {
             const snapshot = captureGenerationContext(ctx);
             // Capture the active outline with the line task's other input, before message-building awaits.
@@ -1935,7 +1915,12 @@ const linesFeature = createLinesFeature({
         },
         buildPrompt: (previousRaw, travelContext, vectorContext, identity) => appendTravelPromptContext(buildLinesPrompt(identity?.userName || '用户', identity?.charName || '角色', 'user', previousRaw, getScale(identity?.characterKey || charStableKey(getContext())), vectorContext, getAdultMode(identity?.characterKey || charStableKey(getContext())), getLineDirection(identity?.characterKey || charStableKey(getContext())), getNarrativePace()), travelContext),
         random: () => Math.random(),
-        callApi: (prompt, signal, options, identity, contextSnapshot) => callCustomApi(contextSnapshot || getContext(), prompt, loadCfg(), identity?.userName || '用户', identity?.charName || '角色', signal, options?.historyLimit ?? 3, { ...options, includeOutlinePlan: true, includeCurrentStoryTime: true }),
+        callApi: (prompt, signal, options, identity, contextSnapshot) => {
+            const cfg = loadCfg();
+            return callCustomApi(contextSnapshot || getContext(), applyLineWritingStyle(prompt, cfg.model), cfg,
+                identity?.userName || '用户', identity?.charName || '角色', signal, options?.historyLimit ?? 3,
+                { ...options, includeOutlinePlan: true, includeCurrentStoryTime: true });
+        },
         missingApi: ({ silent }) => { if (!silent && !settingsOpen) toggleSettings(); },
         memoryFailure: error => { if (linesMode) linesFeature.renderBody(linesMemoryPreflightErrorHtml(diagnosticMessage(error))); },
         onStart: () => {},
@@ -2052,7 +2037,7 @@ const spaceFeature = createSpaceFeature({
         readWorldInfo: (ctx, triggerText, referenceHistory, titleSupplementText, options) =>
             buildWorldInfoContext(ctx, { triggerText, referenceHistory, titleSupplementText, ...options }),
         readMemory: (ctx, query) => getMemText({ query, excludeMesIds: getRecentVisibleFloorIds(ctx, 6) }),
-        readRecent: ctx => buildRecentChatContext(ctx, 6, Infinity),
+        readRecent: ctx => buildRecentChatContext(ctx, 6, Infinity, { withFloorNumbers: true }),
         readCardExtras,
         readAlmanacText: (_target, date) => getAlmanacInjectText(date, { useFallbackAnchor: false }),
         readCalendarText: () => getCalDescInjectText(),
@@ -2090,7 +2075,7 @@ const spaceFeature = createSpaceFeature({
                 const root = getChatRoot('sp-theater', { create: false });
                 const metadata = root && typeof root === 'object' ? root : { version: 1, saved: [] };
                 const saved = runtime.repository.loadSaved({ chatId: ctx?.chatId, metadata });
-                const drafts = runtime.repository.loadDrafts(ctx?.chatId);
+                const drafts = runtime.repository.loadDrafts(runtime.repository.draftTarget(ctx?.chatId, undefined, ctx));
                 index = [...saved.map(item => ({ ...item, source: '已保存作品' })), ...drafts.map(item => ({ ...item, source: '本聊天草稿' }))];
             } catch { savedError = '【棱作品索引读取失败】'; }
             let templates = [];
@@ -2390,13 +2375,14 @@ jQuery(async () => {
         if (handledChatNotification && sameSource) return;
         const mainView = sameChat ? _lastMainView : 'schedule';
         const preserveSpaceDrafts = Boolean(sameChat && force !== true);
+        // 宿主只保存当前聊天。真正换目标时通过已有总停止入口结束在途工作。
+        if (panelChatSource.id !== nextSource.id || panelChatSource.owner !== nextSource.owner) _abortAllBackground('chat-changed');
         panelChatSource = nextSource;
         handledChatNotification = true;
         wardrobeController?.cancel('chat-changed');
         wardrobeImageController.cancelAll();
         clearMemoryCheckFeedback();
         axisFailureRecency.clearAll();
-        // Chat/revision values remain useful for diagnostics and indexes; CHAT_CHANGED reloads views without cancelling generation results.
         const previousChatId = activeChatBoundaryIdentity?.chatId ?? null;
         const previousBoundaryEpoch = chatBoundaryEpoch;
         const previousChatRevision = pointTaskOwners.currentChatRevision();
@@ -2553,7 +2539,6 @@ jQuery(async () => {
         scheduleForChatBoundary(() => coordinateRuntime?.feature?.scanButtons(), 150);
         // 轴日历块：独立于线主开关，刷新当前渲染窗口（最新 AI 楼读活态，历史楼读快照；只读，无生成）
         syncLatestAlmanacBlock();
-        syncLatestScheduleBlock();   // 点·日程条：同上，随新楼补挂（只读）
         // 线功能关时跳过自动推进与线的楼内处理。
         if (getSettings().linesEnabled === false) return;
         const mid = Number(messageId);
@@ -2574,9 +2559,7 @@ jQuery(async () => {
     if (_stListeners.timeTravelDeleted) eventSource.removeListener?.(event_types.MESSAGE_DELETED, _stListeners.timeTravelDeleted);
     _stListeners.timeTravelDeleted = createLedgerDeletedHandler({ cancel: cancelTimeTravelForDeletion, onDeleted: rewindLedgerAutomationAfterDeletion, reconcile: reconcileLedgerSources, toast: showToast, refreshInject: refreshLedgerInjection, refreshInline: () => refreshInlineWindow(true), refreshPanel: () => { if (axisState.almanacMode && axisState._almanacSheet === 'ledger') renderAlmanacPanel(); } });
     eventSource.on(event_types.MESSAGE_DELETED, _stListeners.timeTravelDeleted);
-    // 线·swipe：滑到新 swipe 时线跟着重算（临时存 localStorage，发下条消息即固定）。
-    // pendingGeneration=true → 该 swipe 会触发新生成，此刻新回复还没好，先记标记，等它的
-    // CHARACTER_MESSAGE_RENDERED 再从楼层基线 B0 重算；=false → 滑回已生成的 swipe，直接取临时层已存线，不请求 API。
+    // swipe 只重画楼内内容；新候选等待宿主渲染完成，不自动调用线生成。
     if (_stListeners.swiped) eventSource.removeListener?.(event_types.MESSAGE_SWIPED, _stListeners.swiped);
     _stListeners.swiped = async (mesId, info) => {
         if (!pluginEnabled()) return;   // 插件总关
@@ -2585,26 +2568,10 @@ jQuery(async () => {
         // pendingGeneration 的 swipe 此刻新回复还没好、正文无新戳，跳过（等它的 CMR 再落地）。
         if (!info?.pendingGeneration) relandStoryClockAnchor();
         syncLatestAlmanacBlock();
-        syncLatestScheduleBlock();   // 点·日程条：swipe 后一并重挂（点本身不随 swipe 变，纯补块）
         await linesFeature.onSwiped({ mesId, info });
         return;
     };
     eventSource.on(event_types.MESSAGE_SWIPED, _stListeners.swiped);
-    // 线·编辑盖章：用户小铅笔改正文 → 只把该楼签名基线刷成编辑后正文，绝不重算/生成。
-    // MESSAGE_EDITED 不自动重算线，但必须把签名基线同步到编辑后正文；否则后续 CMR 会把普通编辑
-    // 误判为重生成。是否更新线仍由用户手动刷新决定。
-    // emit 时机：messageEditDone 先 renderEditedMessage 再 emit，故 chat[mid].mes 已是新正文，_floorSig 拿到的即新签名。
-    if (_stListeners.edited) eventSource.removeListener?.(event_types.MESSAGE_EDITED, _stListeners.edited);
-    _stListeners.edited = (mesId) => {
-        linesFeature.onEdited({ mesId });
-    };
-    eventSource.on(event_types.MESSAGE_EDITED, _stListeners.edited);
-    // 线·固定：用户发出下一条消息 → 上一 AI 楼层定稿，清掉它的 swipe 临时层（store 已是当前 swipe 的线）。
-    if (_stListeners.sent) eventSource.removeListener?.(event_types.MESSAGE_SENT, _stListeners.sent);
-    _stListeners.sent = (insertAt) => {
-        linesFeature.onSent({ insertAt });
-    };
-    eventSource.on(event_types.MESSAGE_SENT, _stListeners.sent);
     // 生成态闸（防楼内块流式频闪）：ST 流式每 token 重写末楼 .mes_text 会冲掉线块/轴日历块，observer 若在流式间隙补块就「补→被冲→再补」肉眼频闪。
     // 用「流式活跃截止时间戳」自愈闸而非布尔闸：GENERATION_ENDED 只在停止按钮显示过时才发（script.js hideStopButton），
     // quiet/后台生成不显示停止按钮却照发 GENERATION_STARTED —— 布尔闸会被这类生成置真后永不清零、observer 从此罢工、楼内块全失。
@@ -2745,9 +2712,14 @@ jQuery(async () => {
         try { refreshInlineWindow(true); } catch {}
     };
     eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, _stListeners.ledgerInjectRescore);
-    // 聊天改名（酒馆改 chat 文件名 = chatId 变）→ 把坐标收藏里旧 chatId 的记录迁到新名，
-    // 否则收藏夹里那个聊天桶名不跟新、且跳转来源失效。newFileName/oldFileName 均不带后缀，
-    // 与 ctx.chatId 同格式。仅坐标受影响（点线面间随 chat_metadata 走，改名由酒馆自己搬）。
+    if (event_types.CHARACTER_RENAMED) {
+        if (_stListeners.characterRename) eventSource.removeListener?.(event_types.CHARACTER_RENAMED, _stListeners.characterRename);
+        _stListeners.characterRename = (oldAvatar, newAvatar) => {
+            if (pluginEnabled()) theaterRuntime?.repository.renameCharacter(oldAvatar, newAvatar);
+        };
+        eventSource.on(event_types.CHARACTER_RENAMED, _stListeners.characterRename);
+    }
+    // 元数据随文件搬迁。日期锚点与坐标另存了文件名，需要同步改名。
     if (_stListeners.rename) eventSource.removeListener?.(event_types.CHAT_RENAMED, _stListeners.rename);
     _stListeners.rename = async (data) => {
         if (!pluginEnabled()) return;   // 插件总关：与"如同未安装"一致，不做锚点改名同步
@@ -2757,11 +2729,14 @@ jQuery(async () => {
         const stripExt = v => String(v ?? '').replace(/\.jsonl$/i, '');
         const oldId = stripExt(data?.oldFileName), newId = stripExt(data?.newFileName);
         if (!oldId || !newId) return;
+        const owner = data?.avatarId || data?.groupId != null ? data : getContext();
+        theaterRuntime?.repository.renameDrafts(oldId, newId, owner);
+        if (chatAnchorRepository.rename(oldId, newId)) syncLatestAlmanacBlock();
         coordinateRuntime?.feature?.onChatRenamed({ oldId, newId });
         try {
-            // 改名后重载 chat，chat_id_hash 已随文件搬到新 chat 上；顺手传进去补到收藏上，
-            // 让后续分桶/自愈有稳定键（改名多少次都并一个桶）。
-            const hash = getContext()?.chatMetadata?.chat_id_hash ?? null;
+            // 只按宿主明确的旧名改名。哈希留作记录，不作为跨分支归属依据。
+            const ctx = getContext();
+            const hash = ctx.chatId === newId ? ctx.chatMetadata?.chat_id_hash : null;
             const n = await coordinateRuntime?.feature?.renameChatId(oldId, newId, newId, hash);
             if (n > 0) {
                 await coordinateRuntime?.feature?.refreshSavedKeys?.();
@@ -2795,101 +2770,56 @@ jQuery(async () => {
     // 这里兜底把已挂的悬浮球藏掉、把注入清干净）。开启态无需动——上面各首屏路径已正常挂载。
     if (!pluginEnabled()) applyPluginEnabled(false, { characterExcluded: currentCharacterExcluded() });
 });
-// ─── Config helpers ───────────────────────────────────────────────────────────
-
-// ─── Plugin settings (persisted in ST's settings.json) ────────────────────────
-
-
-// 剔除参数：解析用户输入（换行/逗号分隔的参数名）成去空去重的数组。
-// 用于规避不接受某些参数（如 Gemini 代理不认 frequency_penalty）的兼容端点报 400。
-
-
-// 机械任务分流用 cfg：仅供「记忆摘要 / 大纲推进判定」这类机械调用。
-// 设了 utilityPresetId 且该预设有 url+key → 用该预设快照；否则退回主 cfg（loadCfg）。
-// 其他生成类调用按各自调用方读取配置；空/无效时遵循现行默认路径。
-
-
-// ─── API 存储快切：预设仓库 ────────────────────────────────────────────────────
-// 预设是「整套 API 配置的命名快照」。切换后立即填入并应用该快照。
-
-
-// 把一套 cfg（loadCfg 形状）存成预设。有 id 且已存在→覆盖(改名+更新内容)，否则新建。
-// 返回被写入/新建的预设 id。
-
-
-// 给已存预设改名（就地，不动 url/key/model 等）。空名→保留原名。
-
-
 // ─── 插件总开关（③）───────────────────────────────────────────────────────────
 // 运行态总闸 = 用户的全局开关 × 当前单聊角色卡未被排除。排除不改写原设置；群聊保持原行为。
 function currentCharacterExcluded(ctx = getContext()) { return isCharacterExcluded(ctx, getSettings()); }
 function pluginEnabled() { return effectivePluginEnabled(getContext(), getSettings()); }
 function injectEnabled() { return pluginEnabled() && getSettings().injectEnabled !== false; }
 
-// 一键中断所有在飞的后台判定与生成（各域 controller 及日期检测/点后台任务），并清 re-entry 闸，
-// 让重新开启后能干净重跑。照 CHAT_CHANGED 的中断序列集中一处。
-function _abortAllBackground({ abortStorageMigration = false } = {}) {
-    const ctx = getContext?.() || {};
-    traceDiagnosticEvent('abort-boundary', { module: 'runtime', chatId: ctx.chatId ?? null, chatRevision: pointTaskOwners.currentChatRevision(), boundaryEpoch: chatBoundaryEpoch, abortReason: 'plugin-disabled', status: 'dispatch' });
-    memory.abortAll('plugin-disabled');
-    dailyMenuController?.cancel('plugin-disabled');
-    wardrobeController?.cancel('plugin-disabled');
-    wardrobeImageController.cancelAll();
-    const activeTravel = timeTravel.getState();
-    if (activeTravel) clearTimeTravelSession(activeTravel, { removeWaitingBlock: activeTravel.phase === 'waiting', reason: 'plugin-disabled' });
-    _timeTravelSelectionSeq++;
-    _activeTimeTravelSelection = null;
-    _activeSpConfirmCancel?.();
-    customDialog.cancelActive();
-    if (abortStorageMigration) { try { abortMigration(); } catch {} }
-    linesFeature.abortGeneration({ reason: 'plugin-disabled' });
-    for (const c of [
-        linesFeature.runtime.controller,
-        pointState.scheduleAbortController,
-        dateDetectionController.abortController, _autoRegenSchedAbort,
-        ledgerCaptureController.abortController, ledgerJudgeController.abortController,
-    ]) { try { c?.abort('plugin-disabled'); } catch {} }
-    outlineFeature.abortAll('plugin-disabled');
-    spaceFeature.abortAll('plugin-disabled');
-    linesFeature.dashed.abort('plugin-disabled');
-    pointState.scheduleAbortController = null;
-    theaterFeature.onPluginDisabled();
-    axisGenerationController.reset('plugin-disabled');
-    _autoRegenSchedAbort = null;
-    ledgerJudgeController.reset('plugin-disabled');
-    ledgerCaptureController.reset('plugin-disabled');
-    invalidateLedgerAutomationQueue();
+// 导入只停止被替换模块的写入。禁用和换聊天共用各模块已有的停止入口。
+function abortPortableImportTasks(selected, reason = 'portable-import') {
+    if (selected.includes('points') || selected.includes('calendar')) {
+        const active = timeTravel.getState();
+        if (active) clearTimeTravelSession(active, { removeWaitingBlock: reason !== 'chat-changed' && active.phase === 'waiting', reason });
+        _timeTravelSelectionSeq++;
+        _activeTimeTravelSelection = null;
+    }
+    if (selected.includes('points')) {
+        dailyMenuController?.cancel(reason);
+        wardrobeController?.cancel(reason);
+        wardrobeImageController.cancelAll();
+        pointTaskOwners.invalidateAll(reason);
+    }
+    if (selected.includes('points') || selected.includes('calendar')) {
+        pointController.reset(reason);
+        _autoRegenSchedAbort?.abort(reason);
+        _autoRegenSchedAbort = null;
+        axisState._almSyncingPoint = false;
+    }
+    if (selected.includes('lines')) {
+        linesFeature.abortGeneration({ restore: false, reason });
+        linesFeature.dashed.abort(reason);
+    }
+    if (selected.includes('outline')) outlineFeature.abortAll(reason);
+    if (selected.includes('space')) spaceFeature.abortAll(reason);
+    if (selected.includes('calendar')) {
+        axisGenerationController.reset(reason);
+        dateDetectionController.reset(reason);
+        dateCoordinator.clear();
+    }
 }
 
-// 导入会同时改动多个业务模块。提交前统一废止仍基于旧数据工作的构画任务，
-// 防止迟到结果在新包落盘后又把旧点/线/历法写回来；这里只中断运行态，不改任何存档。
-function abortPortableImportTasks(reason = 'portable-import') {
-    wardrobeController?.cancel(reason);
-    wardrobeImageController.cancelAll();
-    const activeTravel = timeTravel.getState();
-    if (activeTravel) clearTimeTravelSession(activeTravel, { removeWaitingBlock: activeTravel.phase === 'waiting', reason });
-    _timeTravelSelectionSeq++;
-    _activeTimeTravelSelection = null;
-    clearAutomationClaims();
-    pointTaskOwners.invalidateAll(reason);
-    pointController.reset(reason);
-    try { pointState.scheduleAbortController?.abort(reason); } catch {}
-    pointState.scheduleAbortController = null;
-    try { _autoRegenSchedAbort?.abort(reason); } catch {}
-    _autoRegenSchedAbort = null;
-    linesFeature.actions?.invalidatePreflight?.(reason);
-    linesFeature.abortGeneration({ restore: false, reason });
-    linesFeature.dashed.abort(reason);
-    outlineFeature.abortAll(reason);
-    spaceFeature.abortAll(reason);
-    theaterFeature.abort(reason);
-    axisGenerationController.reset(reason);
-    dateDetectionController.reset(reason);
-    dateCoordinator.clear();
-    ledgerCaptureController.reset(reason);
-    ledgerJudgeController.reset(reason);
-    invalidateLedgerAutomationQueue();
+function _abortAllBackground(reason = 'plugin-disabled') {
+    traceDiagnosticEvent('abort-boundary', { module: 'runtime', chatId: getContext()?.chatId ?? null, chatRevision: pointTaskOwners.currentChatRevision(), boundaryEpoch: chatBoundaryEpoch, abortReason: reason, status: 'dispatch' });
     memory.abortAll(reason);
+    abortPortableImportTasks(['points', 'lines', 'outline', 'space', 'calendar'], reason);
+    if (reason === 'plugin-disabled') theaterFeature?.onPluginDisabled();
+    else theaterFeature?.abort(reason);
+    _activeSpConfirmCancel?.();
+    customDialog.cancelActive();
+    ledgerJudgeController.reset(reason);
+    ledgerCaptureController.reset(reason);
+    invalidateLedgerAutomationQueue();
 }
 
 // 插件总开关落地。关：藏悬浮球、清所有楼内块与坐标入口（由各 feature 内部闸兜底）、
@@ -2913,7 +2843,7 @@ function applyPluginEnabled(on, { characterExcluded = false } = {}) {
         try { coordinateRuntime?.feature?.scanButtons?.(); } catch {}
         $(`#${FAB_ID}`).css('display', 'none');
         try { _clearAllInlineBoxes(); } catch {}
-        _abortAllBackground({ abortStorageMigration: characterExcluded });
+        _abortAllBackground();
         try { ctx.setExtensionPrompt?.(LINES_INJECT_KEY, ''); } catch {}
         try { outlineFeature.injection.clear(); } catch {}
         try { ledgerInjectionController.clear(); } catch {}
@@ -3169,7 +3099,6 @@ function getLedgerJudgeInterval() {
 // chatId/abort」守卫，fire-and-forget 安全；不占前台 pointState.isGenerating 锁。外层仅在 scheduleAutoDetect 开启且未被时旅抑制时调用。
 function runAnchorAftermath() {
     syncLatestAlmanacBlock();
-    syncLatestScheduleBlock();
     // 星期锚属于纯显示上下文：锚到位/变化时用现有 raw 重画当前点面板，不写 store、不请求 API。
     if (!pointState.isGenerating) {
         refreshCachedSchedule(currentView, charViewName, {
@@ -3201,7 +3130,7 @@ function schedulePointNeedsSync(target = { view: 'user', charName: '' }, targetD
     const cacheKey = getCacheKey(view, charName);
     if (!cacheKey) return false;
     const raw = readStore(cacheKey)?.raw || '';
-    return pointScheduleNeedsDateSync(raw, targetDate || almTodayAnchor(), loadCalDesc());
+    return pointScheduleNeedsDateSync(raw, targetDate || almTodayAnchor());
 }
 
 // syncPointToToday() —— 自动跟随、时旅及 pending follow-up 共用的控制器 facade；将当前视角点重排到共享「今天」。
@@ -3435,6 +3364,7 @@ function injectModal() {
     dialogHost.id = DIALOG_HOST_ID;
     dialogHost.style.cssText = 'position:fixed;inset:0;z-index:2000003;pointer-events:none';
     _spDialogShadow = dialogHost.attachShadow({ mode: 'open' });
+    bindInputKeys(_spDialogShadow);
     _spDialogShadow.innerHTML = `
         <link rel="stylesheet" href="${STYLESHEET_URL}">
         <div id="sp-dialog-overlay-host"></div>`;
@@ -3443,687 +3373,18 @@ function injectModal() {
     document.documentElement.appendChild(dialogHost);
     bindViewportSync();
     syncDialogViewport(dialogHost);
-    const html = `
-            <div class="sp-backdrop"></div>
-            <div class="sp-sheet">
-                <aside class="sp-sidebar">
-                    <nav class="sp-sidebar-tabs" aria-label="主视图">
-                        <button class="sp-side-tab sp-view-btn sp-view-active" data-view="schedule">
-                            <span class="sp-tab-glyph" aria-hidden="true">${icon('point', 'sp-tab-svg')}</span>
-                            <span class="sp-tab-label">点</span>
-                        </button>
-                        <button class="sp-side-tab sp-view-btn" data-view="almanac">
-                            <span class="sp-tab-glyph" aria-hidden="true">${icon('axis-x', 'sp-tab-svg')}</span>
-                            <span class="sp-tab-label">轴</span>
-                        </button>
-                        <button class="sp-side-tab sp-view-btn" data-view="lines">
-                            <span class="sp-tab-glyph" aria-hidden="true">${icon('line', 'sp-tab-svg')}</span>
-                            <span class="sp-tab-label">线</span>
-                        </button>
-                        <button class="sp-side-tab sp-view-btn" data-view="outline">
-                            <span class="sp-tab-glyph" aria-hidden="true">${icon('polygon', 'sp-tab-svg')}</span>
-                            <span class="sp-tab-label">面</span>
-                        </button>
-                        <button class="sp-side-tab sp-view-btn" data-view="space">
-                            <span class="sp-tab-glyph" aria-hidden="true">${icon('box', 'sp-tab-svg')}</span>
-                            <span class="sp-tab-label">间</span>
-                        </button>
-                        <button class="sp-side-tab sp-view-btn" data-view="theater">
-                            <span class="sp-tab-glyph" aria-hidden="true">${icon('prism', 'sp-tab-svg')}</span>
-                            <span class="sp-tab-label">棱</span>
-                        </button>
-                        <button class="sp-side-tab sp-view-btn" data-view="anchor">
-                            <span class="sp-tab-glyph" aria-hidden="true">${icon('map-pin', 'sp-tab-svg')}</span>
-                            <span class="sp-tab-label">坐标</span>
-                        </button>
-                    </nav>
-                    <div class="sp-sidebar-spacer"></div>
-                    <nav class="sp-sidebar-tabs sp-sidebar-util" aria-label="工具">
-                        <button class="sp-side-tab sp-settings-btn" aria-label="设置">
-                            <span class="sp-tab-glyph" aria-hidden="true">${icon('settings')}</span>
-                        </button>
-                    </nav>
-                </aside>
-
-                <div class="sp-content-col">
-                    <header class="sp-content-head">
-                        <h1 class="sp-content-title" id="sp-content-title">点</h1>
-                        <button class="sp-module-intro-btn" id="sp-module-intro-btn" title="这个模块是干嘛的？" aria-label="模块介绍">${icon("help-circle")}</button>
-                        <div class="sp-sub-toggle-wrap" id="sp-sub-toggle-wrap">
-                            <div class="sp-sub-toggle" id="sp-sub-toggle">
-                                <button class="sp-view-btn sp-sub-btn sp-view-active" data-view="user">我</button>
-                                <button class="sp-view-btn sp-sub-btn sp-ta-trigger sp-ta-default-label" data-view="char" id="sp-ta-trigger"><span class="sp-ta-label">TA</span><span class="sp-ta-caret-slot" aria-hidden="true">${icon("chevron-down", "sp-ta-caret")}</span></button>
-                            </div>
-                            <div class="sp-ta-drawer" id="sp-ta-drawer" style="display:none"></div>
-                        </div>
-                        <div class="sp-head-tools">
-                            <button class="sp-icon-btn sp-theme-toggle-btn" title="${themeToggleTitle()}">${icon(themeToggleIcon())}</button>
-                            <button class="sp-icon-btn sp-fab-toggle-btn${fabEnabled() ? ' sp-btn-active' : ''}" title="悬浮按钮">${icon("circle-dot")}</button>
-                            <button class="sp-icon-btn sp-close-btn"    title="关闭">${icon("x")}</button>
-                        </div>
-                        <div class="sp-module-intro-pop" id="sp-module-intro-pop" style="display:none"></div>
-                    </header>
-
-                    <!-- Settings overlay: covers content-col only, sidebar stays visible -->
-                    <div id="sp-settings-overlay" class="sp-settings-overlay" style="display:none">
-                        <div class="sp-settings-header">
-                            <span class="sp-settings-title">${icon("settings")} 设置</span>
-                            <button class="sp-icon-btn sp-settings-close-btn" title="关闭设置">${icon("x")}</button>
-                        </div>
-                        <div class="sp-settings-body">
-
-                            <!-- ═══════════ 总开关 ═══════════ -->
-                            <div class="sp-settings-total-row" id="sp-settings-total">
-                                <div class="sp-settings-master-row">
-                                    <label class="sp-mode-opt">
-                                        <input type="checkbox" id="sp-plugin-enabled" ${getSettings().pluginEnabled !== false ? 'checked' : ''}>
-                                        <span>启用构画</span>
-                                    </label>
-                                    <div id="sp-update-controls-slot"></div>
-                                </div>
-                                <div id="sp-update-feedback-slot"></div>
-                                <label class="sp-mode-opt" id="sp-storyclock-section">
-                                    <input type="checkbox" id="sp-storyclock-enabled" ${getSettings().storyClockEnabled !== false ? 'checked' : ''}>
-                                    <span>时间戳</span>
-                                </label>
-                                <p class="sp-cfg-hint">全局时间锚点，包含星期判定。由主楼 AI 随回复输出，构画只读取、解析和展示，不会自行生成；是否出现、格式完整与时间合理取决于模型是否遵循提示词和主楼剧情质量，缺失或不完整时无法凭空补出可靠时间，可能让时间判断失真。</p>
-                            </div>
-
-                            <!-- ═══════════ 通用设置 ═══════════ -->
-                            <details class="sp-settings-layer">
-                                <summary class="sp-settings-layer-title">通用设置</summary>
-                                <div class="sp-settings-layer-body">
-
-                            <!-- 全局设置 1：API（默认折叠：首次配置后基本不再动，无需默认展开） -->
-                            <details class="sp-settings-section">
-                                <summary class="sp-settings-section-title">API</summary>
-                                <div class="sp-settings-section-body">
-                                    <div id="sp-api-status" class="sp-api-notice ${hasCustomApi ? 'sp-notice-ok' : 'sp-notice-warn'}">
-                                        ${icon(hasCustomApi ? 'circle-check' : 'alert-triangle')}
-                                        ${hasCustomApi
-                                            ? '已配置独立 API，后台生成不影响聊天'
-                                            : '未配置内容 API：可编辑主配置，或新增 API 后选择；小剧场和机械任务可单独选择预设'}
-                                    </div>
-                                    <label class="sp-cfg-group">内容 API</label>
-                                    <div class="sp-api-purpose-row"><button type="button" id="sp-preset-box" class="sp-preset-box" title="选择内容 API 预设"><span id="sp-preset-label" class="sp-preset-label">主配置</span>${icon("chevron-down", "sp-preset-caret")}</button><button type="button" id="sp-api-edit-content" class="sp-api-edit sp-fetch-btn" aria-label="编辑内容 API">编辑</button></div>
-                                    <div id="sp-preset-list" class="sp-preset-list" style="display:none"></div>
-                                    <label class="sp-cfg-group">小剧场 API</label>
-                                    <div class="sp-api-purpose-row"><button type="button" id="sp-theater-preset-box" class="sp-preset-box" title="选择小剧场 API 预设"><span id="sp-theater-preset-label" class="sp-preset-label">跟随内容 API</span>${icon("chevron-down", "sp-preset-caret")}</button><button type="button" id="sp-api-edit-theater" class="sp-api-edit sp-fetch-btn" aria-label="编辑小剧场 API">编辑</button></div>
-                                    <div id="sp-theater-preset-list" class="sp-preset-list" style="display:none"></div>
-                                    <label class="sp-cfg-group">机械任务 API</label>
-                                    <div class="sp-api-purpose-row"><button type="button" id="sp-util-preset-box" class="sp-preset-box" title="选择机械任务预设"><span id="sp-util-preset-label" class="sp-preset-label">跟随内容 API</span>${icon("chevron-down", "sp-preset-caret")}</button><button type="button" id="sp-api-edit-utility" class="sp-api-edit sp-fetch-btn" aria-label="编辑机械任务 API">编辑</button></div>
-                                    <div id="sp-util-preset-list" class="sp-preset-list" style="display:none"></div>
-                                    <div class="sp-config-actions"><button type="button" id="sp-api-new" class="sp-dialog-button sp-dialog-button-secondary">${icon("plus")} 新增 API</button></div>
-                                    <p id="sp-preset-hint" class="sp-cfg-hint sp-preset-hint" style="display:none"></p>
-                                </div>
-                            </details>
-
-                            <!-- 全局设置 2：世界书 -->
-                            <details class="sp-settings-section" id="sp-character-exclude-section">
-                                <summary class="sp-settings-section-title">角色卡</summary>
-                                <div class="sp-settings-section-body">
-                                    <details class="sp-wi-exclude-drawer">
-                                        <summary class="sp-wi-exclude-drawer-head">
-                                            <span class="sp-wi-exclude-drawer-title">全局排除</span>
-                                            <span id="sp-character-exclude-count" class="sp-wi-exclude-drawer-count"></span>
-                                        </summary>
-                                        <div class="sp-wi-exclude-drawer-body">
-                                            <p class="sp-cfg-hint">勾选的角色卡会在其所有<strong>单人聊天</strong>里完全停用构画，只保留设置入口。旧的点、线、面、记忆等数据原样保留；取消勾选后恢复。群聊不受影响。</p>
-                                            <input type="text" id="sp-character-exclude-search" class="sp-input sp-wi-exclude-search" placeholder="查找角色卡名或文件名…" autocomplete="off">
-                                            <div id="sp-character-exclude-list" class="sp-wi-exclude-list">
-                                                <span class="sp-cfg-hint">（打开设置时自动加载）</span>
-                                            </div>
-                                        </div>
-                                    </details>
-                                </div>
-                            </details>
-
-                            <details class="sp-settings-section" id="sp-wi-section">
-                                <summary class="sp-settings-section-title">世界书</summary>
-                                <div class="sp-settings-section-body" id="sp-wi-body">
-                                    <p class="sp-cfg-hint">这里完整显示当前聊天关联来源里的所有条目。条目首次出现时会镜像酒馆开关，之后勾选状态按当前聊天独立保存；实际注入仍须通过酒馆 🔵常驻／🟢关键词等激活规则。构画取消勾选或整本排除只会进一步收窄，不会替酒馆激活条目。</p>
-                                    <div id="sp-wi-list" class="sp-wi-list">
-                                        <span class="sp-cfg-hint">（打开设置时自动加载）</span>
-                                    </div>
-                                    <hr class="sp-mem-divider">
-                                    <details class="sp-wi-exclude-drawer">
-                                        <summary class="sp-wi-exclude-drawer-head">
-                                            <span class="sp-wi-exclude-drawer-title">全局排除</span>
-                                            <span id="sp-wi-exclude-count" class="sp-wi-exclude-drawer-count"></span>
-                                        </summary>
-                                        <div class="sp-wi-exclude-drawer-body">
-                                            <p class="sp-cfg-hint">勾选的世界书构画<strong>一律不读</strong>——优先级高于上面的挑选，即便某角色卡关联或全局启用了它也照样跳过。适合把「只给主楼 AI 读」的大部头设定书排除在点/线/轴/刻度判定之外。<strong>全局生效，对所有角色卡通用。</strong></p>
-                                            <input type="text" id="sp-wi-exclude-search" class="sp-input sp-wi-exclude-search" placeholder="查找世界书名…" autocomplete="off">
-                                            <div id="sp-wi-exclude-list" class="sp-wi-exclude-list">
-                                                <span class="sp-cfg-hint">（展开时自动加载）</span>
-                                            </div>
-                                        </div>
-                                    </details>
-                                </div>
-                            </details>
-
-                            <!-- 全局设置 3：记忆 -->
-                            <details class="sp-settings-section" id="sp-mem-section">
-                                <summary class="sp-settings-section-title">记忆</summary>
-                                <div class="sp-settings-section-body" id="sp-mem-body">
-                                    <label class="sp-cfg-group">记忆源</label>
-                                    <label class="sp-mode-opt sp-mem-source-toggle">
-                                        <input type="checkbox" id="sp-mem-source-qqj">
-                                        <span>使用千千结作为记忆源</span>
-                                    </label>
-                                    <div id="sp-mem-qqj-status" class="sp-cfg-hint" style="display:none"></div>
-                                    <label class="sp-mode-opt sp-mem-source-toggle">
-                                        <input type="checkbox" id="sp-mem-source-bbb">
-                                        <span>使用柏宝书作为记忆源</span>
-                                    </label>
-                                    <div id="sp-mem-bbb-status" class="sp-cfg-hint" style="display:none"></div>
-                                    <label class="sp-mode-opt sp-mem-source-toggle">
-                                        <input type="checkbox" id="sp-mem-source-anima">
-                                        <span>使用 Anima 作为记忆源</span>
-                                    </label>
-                                    <div id="sp-mem-anima-status" class="sp-cfg-hint" style="display:none"></div>
-                                    <div id="sp-mem-anima-options" class="sp-mode-opt" style="display:none">
-                                        <span>外置记忆召回条数</span>
-                                        <input id="sp-mem-anima-recall" class="sp-input sp-interval-input" type="number" min="1" max="50" step="1" value="20">
-                                    </div>
-                                    <label class="sp-mode-opt sp-mem-source-toggle">
-                                        <input type="checkbox" id="sp-mem-source-database">
-                                        <span>使用数据库作为记忆源</span>
-                                    </label>
-                                    <div id="sp-mem-database-worldbook-options" class="sp-mode-opt" style="display:none">
-                                        <span>数据库纪要所在世界书</span>
-                                        <select id="sp-mem-database-worldbook" class="sp-input">
-                                            <option value="">跟随角色主世界书（默认）</option>
-                                        </select>
-                                    </div>
-                                    <div id="sp-mem-database-status" class="sp-cfg-hint" style="display:none"></div>
-
-                                    <div id="sp-mem-internal">
-                                    <hr class="sp-mem-divider">
-                                    <label class="sp-cfg-group">自动记忆</label>
-                                    <p class="sp-cfg-hint">对话时逐楼生成客观摘要，供点 / 线 / 面 / 间参考。随聊天存储（不占浏览器缓存），最新一楼不摘要防重 roll。</p>
-                                    <label class="sp-mode-opt">
-                                        <input type="checkbox" id="sp-mem-enabled">
-                                        <span>自动记忆开启</span>
-                                    </label>
-
-                                    <div class="sp-mode-opt">
-                                        <span>每</span>
-                                        <input id="sp-mem-l0" class="sp-input sp-interval-input" type="number" min="1" max="30" value="5">
-                                        <span>楼合成一段 L0 摘要</span>
-                                    </div>
-
-                                    <div class="sp-mode-opt">
-                                        <span>每</span>
-                                        <input id="sp-mem-l1" class="sp-input sp-interval-input" type="number" min="2" max="30" value="10">
-                                        <span>段 L0 合成一章 L1</span>
-                                    </div>
-
-                                    <div class="sp-mode-opt">
-                                        <span>跳过短楼（不足</span>
-                                        <input id="sp-mem-skipshort" class="sp-input sp-interval-input" type="number" min="0" max="500" value="50">
-                                        <span>字的 AI 回复）</span>
-                                    </div>
-
-                                    <hr class="sp-mem-divider">
-
-                                    <div id="sp-mem-status" class="sp-mem-status">
-                                        <span class="sp-cfg-hint">（打开设置时自动刷新）</span>
-                                    </div>
-
-                                    <div id="sp-mem-progress" class="sp-mem-progress" style="display:none">
-                                        <div class="sp-mem-progress-label">正在处理: <span id="sp-mem-progress-count">0/0</span></div>
-                                        <div class="sp-mem-progress-bar"><div id="sp-mem-progress-fill" class="sp-mem-progress-fill"></div></div>
-                                        <button id="sp-mem-progress-abort" class="sp-abort-btn">${icon("player-stop")}中止</button>
-                                    </div>
-
-                                    <div class="sp-mem-actions">
-                                        <button id="sp-mem-check" class="sp-mem-btn">检查完整性</button>
-                                        <button id="sp-mem-fill" class="sp-mem-btn">补齐缺失</button>
-                                        <button id="sp-mem-rebuild" class="sp-mem-btn sp-mem-btn-danger">推翻重构</button>
-                                    </div>
-                                    <p id="sp-mem-check-feedback" class="sp-cfg-hint" role="status" aria-live="polite"></p>
-                                    </div>
-                                </div>
-                            </details>
-
-                            <!-- 显示管理：收藏入口位置、Quick Reply快捷打开按钮和楼内只读展示均在此统一管理。 -->
-                            <details class="sp-settings-section" id="sp-display-section">
-                                <summary class="sp-settings-section-title">显示与通知管理</summary>
-                                <div class="sp-settings-section-body">
-                                    <label class="sp-cfg-group">显示</label>
-                                    <label class="sp-mode-opt" style="margin-top:var(--sp-size-10)">
-                                        <input type="checkbox" id="sp-adult-blur-enabled" ${getSettings().adultBlurEnabled !== false ? 'checked' : ''}>
-                                        <span>默认模糊成人内容</span>
-                                    </label>
-                                    <label class="sp-mode-opt">
-                                        <input type="checkbox" id="sp-user-name-blur-enabled" ${getSettings().userNameBlurEnabled === true ? 'checked' : ''}>
-                                        <span>模糊user名字-感谢安利</span>
-                                    </label>
-                                    <div class="sp-cfg-group" style="margin-top:var(--sp-size-10)">收藏按钮位置（可多选）</div>
-                                    <label class="sp-mode-opt">
-                                        <input type="checkbox" id="sp-anchor-inline-btn" ${getSettings().anchorInlineBtn !== false ? 'checked' : ''}>
-                                        <span>楼层原位置</span>
-                                    </label>
-                                    <label class="sp-mode-opt">
-                                        <input type="checkbox" id="sp-anchor-menu-btn" ${getSettings().anchorMenuBtn === true ? 'checked' : ''}>
-                                        <span>消息“…”菜单</span>
-                                    </label>
-                                    <p class="sp-cfg-hint">可同时开启或全部关闭；关闭入口不会删除已有收藏。</p>
-
-                                    <hr class="sp-mem-divider sp-settings-display-divider">
-                                    <div id="sp-qr-shortcuts-section">
-                                        <label class="sp-cfg-group">Quick Reply 快捷入口</label>
-                                        <p class="sp-cfg-hint">选择要显示的构画打开按钮。按钮只打开界面，不会自动生成内容。</p>
-                                        <div id="sp-qr-shortcuts" class="sp-qr-shortcuts sp-mode-row">
-                                            ${QUICK_REPLY_SHORTCUTS.map(item => `<label class="sp-mode-opt"><input type="checkbox" data-qr-shortcut="${item.key}" ${getSettings().quickReplyShortcutKeys.includes(item.key) ? 'checked' : ''}><span>${item.label}</span></label>`).join('')}
-                                        </div>
-                                        <p id="sp-qr-shortcuts-status" class="sp-cfg-hint" aria-live="polite"></p>
-                                    </div>
-
-                                    <hr class="sp-mem-divider sp-settings-display-divider">
-                                    <label class="sp-mode-opt" style="margin-top:var(--sp-size-10)">
-                                        <input type="checkbox" id="sp-inline-render-enabled" ${getSettings().inlineRenderEnabled !== false ? 'checked' : ''}>
-                                        <span>楼内渲染框</span>
-                                    </label>
-                                    <div class="sp-inline-subtoggles">
-                                        <span class="sp-subtoggle-label">AI 楼</span>
-                                        <label class="sp-mode-opt sp-mode-opt-sub">
-                                            <input type="checkbox" id="sp-schedule-inline-enabled" ${getSettings().scheduleInlineEnabled !== false ? 'checked' : ''}>
-                                            <span>点</span>
-                                        </label>
-                                        <label class="sp-mode-opt sp-mode-opt-sub">
-                                            <input type="checkbox" id="sp-lines-inline-enabled" ${getSettings().linesInlineEnabled !== false ? 'checked' : ''}>
-                                            <span>线</span>
-                                        </label>
-                                        <label class="sp-mode-opt sp-mode-opt-sub">
-                                            <input type="checkbox" id="sp-almanac-inline-enabled" ${getSettings().almanacInlineEnabled !== false ? 'checked' : ''}>
-                                            <span>轴</span>
-                                        </label>
-                                        <label class="sp-mode-opt sp-mode-opt-sub">
-                                            <input type="checkbox" id="sp-ledger-inline-enabled" ${getSettings().ledgerInlineEnabled !== false ? 'checked' : ''}>
-                                            <span>标注池</span>
-                                        </label>
-                                        <span class="sp-subtoggle-label" style="margin-top:var(--sp-size-6)">用户楼</span>
-                                        <label class="sp-mode-opt sp-mode-opt-sub">
-                                            <input type="checkbox" id="sp-recall-inline-enabled" ${getSettings().recallInlineEnabled !== false ? 'checked' : ''}>
-                                            <span>召回</span>
-                                        </label>
-                                    </div>
-
-                                    <label class="sp-mode-opt" style="margin-top:var(--sp-size-12)">
-                                        <span>最多往上渲染</span>
-                                        <input id="sp-inline-render-depth" class="sp-input sp-interval-input" type="number" min="0" value="${escapeAttr(String(Number(getSettings().inlineRenderDepth) || 0))}">
-                                        <span>层（0=跟随酒馆助手）</span>
-                                    </label>
-
-                                    <label class="sp-mode-opt" style="margin-top:var(--sp-size-12)">
-                                        <span>界面字号</span>
-                                        <!-- Keep the scale controls together when this setting row wraps in a narrow panel. -->
-                                        <span class="sp-uiscale-controls">
-                                            <button type="button" id="sp-uiscale-minus" class="sp-uiscale-btn">−</button>
-                                            <span id="sp-uiscale-val" class="sp-uiscale-val">${Math.round((Number(getSettings().uiScale) || 1) * 100)}%</span>
-                                            <button type="button" id="sp-uiscale-plus" class="sp-uiscale-btn">＋</button>
-                                        </span>
-                                    </label>
-                                    <p class="sp-cfg-hint" style="margin-top:var(--sp-size-2)">整套面板字号按此百分比缩放，<b>独立于酒馆「字体缩放」</b>。每档 5%，范围 80%–130%，默认 100%。</p>
-
-                                    <hr class="sp-mem-divider sp-settings-display-divider">
-                                    <label class="sp-cfg-group">界面字体</label>
-                                    <p class="sp-cfg-hint">当前默认字体：有爱圆体</p>
-                                    <input id="sp-cfg-font-url" class="sp-input" type="url"
-                                           placeholder="字体 CSS URL，如 https://fontsapi.zeoseven.com/xxx/main/result.css"
-                                           value="${escapeAttr(getSettings().uiFontUrl ?? '')}">
-                                    <div class="sp-mode-opt" style="margin-top:var(--sp-size-8); gap:var(--sp-size-8)">
-                                        <button type="button" id="sp-font-apply" class="sp-fetch-btn">${icon("check")} 应用</button>
-                                        <button type="button" id="sp-font-reset" class="sp-fetch-btn" title="恢复成构画自带的默认字体">${icon("rotate-2")} 恢复默认</button>
-                                    </div>
-
-                                    <hr class="sp-mem-divider sp-settings-display-divider">
-                                    <label class="sp-cfg-group">通知提醒</label>
-                                    <div class="sp-mode-row">
-                                        <label class="sp-mode-opt">
-                                            <input type="radio" name="sp-notify-mode" value="off" ${(getSettings().notifyMode || 'lite') === 'off' ? 'checked' : ''}>
-                                            <span>关（全部静音）</span>
-                                        </label>
-                                        <label class="sp-mode-opt">
-                                            <input type="radio" name="sp-notify-mode" value="lite" ${(getSettings().notifyMode || 'lite') === 'lite' ? 'checked' : ''}>
-                                            <span>简约（仅手动生成 / 刷新时提示）</span>
-                                        </label>
-                                        <label class="sp-mode-opt">
-                                            <input type="radio" name="sp-notify-mode" value="full" ${(getSettings().notifyMode || 'lite') === 'full' ? 'checked' : ''}>
-                                            <span>全量（另在后台自动改动点 / 线 / 面 / 轴时提示）</span>
-                                        </label>
-                                    </div>
-                                </div>
-                            </details>
-
-                            <!-- 通用：提示词与标签（所有用户可编辑文本集中于此） -->
-                            <details class="sp-settings-section" id="sp-prompts-section">
-                                <summary class="sp-settings-section-title">提示词与标签</summary>
-                                <div class="sp-settings-section-body">
-                                    <details class="sp-settings-subsection sp-prompt-jailbreak"><summary>破限提示词</summary>
-                                        <div class="sp-prompt-body">
-                                            <p class="sp-cfg-hint">白鳥系列文字模型请求共用；留空使用内置默认，恢复默认清空自定义。支持 <code>{{char}}</code> / <code>{{user}}</code> 占位符。</p>
-                                            <textarea id="sp-jailbreak-prompt" class="sp-input sp-theater-cfg-textarea" placeholder="白鳥系列共用；留空使用内置默认。"></textarea>
-                                            <div class="sp-config-actions"><button id="sp-jailbreak-prompt-load" class="sp-mem-btn" type="button">载入默认再改</button><button id="sp-jailbreak-prompt-reset" class="sp-mem-btn" type="button">恢复默认</button></div>
-                                        </div>
-                                    </details>
-                                    <details class="sp-settings-subsection sp-prompt-menu-images"><summary>菜单 · 生图提示词</summary>
-                                        <div class="sp-prompt-body">
-                                            <p class="sp-cfg-hint">用于菜单中每道菜的成品构成描述；留空使用默认，已有菜单不自动重写。</p>
-                                            <textarea id="sp-daily-menu-image-rules" class="sp-input sp-theater-cfg-textarea" placeholder="留空使用内置默认规则。"></textarea>
-                                            <div class="sp-config-actions"><button id="sp-daily-menu-image-rules-load" class="sp-mem-btn" type="button">载入默认再改</button><button id="sp-daily-menu-image-rules-reset" class="sp-mem-btn" type="button">恢复默认</button></div>
-                                        </div>
-                                    </details>
-                                    <details class="sp-settings-subsection sp-prompt-tags"><summary>标签清洗</summary>
-                                        <div class="sp-prompt-body">
-                                            <p class="sp-cfg-hint">白鳥系列插件全部共享</p>
-                                            <div class="sp-mode-opt sp-tag-opt"><span>保留包裹符</span><input id="sp-mem-keeptags" class="sp-input sp-tag-input" type="text" placeholder="content" value=""></div>
-                                            <div class="sp-mode-opt sp-tag-opt"><span>剔除包裹符</span><input id="sp-mem-extratags" class="sp-input sp-tag-input" type="text" placeholder="think,reasoning" value=""></div>
-                                        </div>
-                                    </details>
-                                    <details class="sp-settings-subsection sp-prompt-storyclock"><summary>时间戳提示词</summary>
-                                        <div class="sp-prompt-body">
-                                            <p class="sp-cfg-hint" id="sp-storyclock-coordination">${storyClockStatusCopy(storyClockController.refresh())}</p>
-                                            <p class="sp-cfg-hint"><strong>全部内容均可编辑</strong>；留空＝用内置完整默认（默认词随插件更新走）。删除 SDC 标签或机器合同可能导致时间戳无法识别，风险由你承担。务必让两端各带 date、weekday、time；旧无星期标记仍兼容读取，但不会从现实年份补星期。</p>
-                                            <textarea id="sp-storyclock-prompt" class="sp-input sp-theater-cfg-textarea" placeholder="留空＝用内置完整默认强制词。"></textarea>
-                                            <div class="sp-config-actions"><button id="sp-storyclock-prompt-load" class="sp-mem-btn" type="button">载入默认再改</button><button id="sp-storyclock-prompt-reset" class="sp-mem-btn" type="button">恢复默认</button></div>
-                                        </div>
-                                    </details>
-                                    <details id="sp-space-section" class="sp-settings-subsection sp-prompt-space"><summary>间 · 人格 / 说话风格</summary>
-                                        <div class="sp-prompt-body">
-                                            <p class="sp-cfg-hint">「间」用于文字聊天，可在这里选择人格来源。</p>
-                                            <label class="sp-mode-opt"><input type="checkbox" id="sp-space-use-character-persona"><span>使用当前角色人设</span></label>
-                                            <p class="sp-cfg-hint">开启后以AI人物性格、说话习惯和思考方式作为聊天人格；只写直接回复，不插入动作、神态或场景旁白。多人卡按点名或话题选择口吻，可标名换人。关闭后使用默认顾问或下方自定义语气。</p>
-                                            <div id="sp-space-persona-editor">
-                                                <label class="sp-cfg-label">顾问人格 / 说话风格</label>
-                                                <textarea id="sp-space-persona" class="sp-input sp-theater-cfg-textarea" placeholder="留空＝使用内置顾问语气；填写后替换顾问语气。支持 {{char}} / {{user}}。"></textarea>
-                                                <p class="sp-cfg-hint">只作用于「间」的顾问模式，不影响面正式稿生成。</p>
-                                            </div>
-                                        </div>
-                                    </details>
-                                    <details id="sp-theater-section" class="sp-settings-subsection sp-prompt-theater-write"><summary>棱 · 写作提示词</summary>
-                                        <div class="sp-prompt-body">
-                                            <label class="sp-cfg-label">写作提示词（文风 + 范文）</label>
-                                            <textarea id="sp-theater-style" class="sp-input sp-theater-cfg-textarea" placeholder="指定文体基调、节奏、感官描写要求，禁套路化开头结尾；也可直接贴 1-2 段你认可的文笔让 AI 模仿其笔触…"></textarea>
-                                        </div>
-                                    </details>
-                                </div>
-                            </details>
-
-                                </div>
-                            </details>
-
-                            <!-- ═══════════ 注入与内容设置 ═══════════ -->
-                            <details class="sp-settings-layer" id="sp-settings-content">
-                                <summary class="sp-settings-layer-title">注入与内容设置</summary>
-                                <div class="sp-settings-layer-body">
-                                    <div class="sp-settings-section sp-settings-section-static" id="sp-inject-master-section">
-                                        <div class="sp-settings-section-title">潜伏注入总开关</div>
-                                        <div class="sp-settings-section-body">
-                                            <label class="sp-mode-opt">
-                                                <input type="checkbox" id="sp-inject-enabled" ${getSettings().injectEnabled !== false ? 'checked' : ''}>
-                                                <span>允许潜伏注入主楼 AI（线 / 面 / 刻度）</span>
-                                            </label>
-                                            <p class="sp-cfg-hint">总闸：关闭则线 / 面 / 刻度一律不注入主楼 AI（不影响楼内展示、手动生成或间里的应用按钮）。各模块自身的注入开关仍需分别开启才生效；应用按钮仍须由你点击。</p>
-                                        </div>
-                                    </div>
-
-                                    <details class="sp-settings-section" id="sp-module-injection-section">
-                                        <summary class="sp-settings-section-title">模块注入</summary>
-                                        <div class="sp-settings-section-body">
-                                            <div class="sp-settings-subsection-static"><div class="sp-settings-subsection-title">线 · 潜伏注入</div>
-                                                <label class="sp-mode-opt"><input type="checkbox" id="sp-lines-inject" ${getSettings().linesInject === true ? 'checked' : ''}><span>潜伏注入主楼 AI</span></label>
-                                                <p class="sp-cfg-hint">活跃线隐形注入主楼 AI（聊天不显示），让伏笔作为暗流自然呈现。会改 AI 行为、略增 token，默认关。</p>
-                                            </div>
-                                            <div class="sp-settings-subsection-static"><div class="sp-settings-subsection-title">面 · 大纲注入</div>
-                                                <label class="sp-mode-opt"><input type="checkbox" id="sp-outline-inject" ${getSettings().outlineInject === true ? 'checked' : ''}><span>大纲自动注入</span></label>
-                                                <p class="sp-cfg-hint">沿大纲节点提供走向参考：每隔若干楼<b>独立判定</b>当前演到哪个节点，把「当前节点 + 下一步方向」隐形注入主楼 AI（聊天不显示）。游标<b>只进不退、无信号不动</b>，写再多跑题日常也不硬推。默认关，需先有一版面。</p>
-                                            </div>
-                                            <div class="sp-settings-subsection-static"><div class="sp-settings-subsection-title">刻度 · 潜伏注入</div>
-                                                <label class="sp-mode-opt"><input type="checkbox" id="sp-ledger-inject" ${getSettings().ledgerInject === true ? 'checked' : ''}><span>潜伏注入主楼 AI</span></label>
-                                                <p class="sp-cfg-hint">按剧情挑几条此刻最相关的账（伤情 / 约定 / 周期），隐形注入主楼 AI（聊天不显示），让它<b>记得</b>角色身上的账、随天数表现出该有的样子（不生硬点破）。会改 AI 行为、略增 token，默认关。开后楼内「线」块下方会多一个只读<b>标注打捞</b>框，可核对本回合实际注入了哪几条。</p>
-                                            </div>
-                                        </div>
-                                    </details>
-
-                                    <details class="sp-settings-section" id="sp-content-switches-section">
-                                        <summary class="sp-settings-section-title">功能与内容开关</summary>
-                                        <div class="sp-settings-section-body">
-                                            <label class="sp-mode-opt"><input type="checkbox" id="sp-lines-enabled" ${getSettings().linesEnabled !== false ? 'checked' : ''}><span>线</span></label>
-                                            <label class="sp-mode-opt"><input type="checkbox" id="sp-dashed-enabled" ${getSettings().dashedEnabled === true ? 'checked' : ''}><span>冷知识</span></label>
-                                            <div class="sp-mode-opt sp-mode-opt-sub sp-dashed-keep-row">
-                                                <input type="checkbox" id="sp-dashed-cleanup-enabled" ${getSettings().dashedCleanupEnabled !== false ? 'checked' : ''}>
-                                                <label for="sp-dashed-cleanup-enabled">冷知识保存数量</label>
-                                                <input id="sp-dashed-keep-count" class="sp-input sp-interval-input" type="number" min="2" step="1" value="${escapeAttr(String(linesFeature.dashed.normalizeKeepCount(getSettings().dashedKeepCount)))}" ${getSettings().dashedCleanupEnabled !== false ? '' : 'disabled'} aria-label="保留最近多少条未锁冷知识">
-                                            </div>
-                                            <label class="sp-mode-opt"><input type="checkbox" id="sp-ledger-capture-enabled" ${getSettings().ledgerCaptureEnabled === true ? 'checked' : ''}><span>刻度</span></label>
-                                            <p class="sp-cfg-hint">线控制手动生成和推进、自动推进与潜伏注入。冷知识控制手动生成、随线生成与楼内显示。刻度控制手动和自动标注、更新与潜伏注入。</p>
-                                        </div>
-                                    </details>
-
-                                    <details class="sp-settings-section" id="sp-adult-scale-section">
-                                        <summary class="sp-settings-section-title">内容偏好设置</summary>
-                                        <div class="sp-settings-section-body">
-                                            <p class="sp-cfg-group">剧情推进幅度（构画共用）</p>
-                                            <div class="sp-mode-row" id="sp-narrative-pace-row"><!-- populated when settings opens --></div>
-                                            <p class="sp-cfg-hint">仅用于构画内部线、面及间内线创作的时间跨度与过渡取舍，不影响酒馆正文，不改变时间戳判定，不用于点卡片。</p>
-                                            <hr class="sp-mem-divider">
-                                            <p class="sp-cfg-group" id="sp-scale-hint">创作关注尺度（按角色保存）</p>
-                                            <div class="sp-mode-row" id="sp-scale-row"><!-- populated when settings opens --></div>
-                                            <p class="sp-cfg-hint">仅影响构画内部点、线、面及间内相关卡片生成；尺度决定观察焦点，不改变冲突强度或时间速度，不影响酒馆正文。</p>
-                                            <hr class="sp-mem-divider">
-                                            <p class="sp-cfg-group">剧情走向倾向（按角色保存）</p>
-                                            <div class="sp-mode-row" id="sp-line-direction-row"><!-- populated when settings opens --></div>
-                                            <p class="sp-cfg-hint">仅影响构画内部点、线、面及间内相关卡片生成；只在事实、动机、时间与因果均支持的合理走向中调整优先级，不影响酒馆正文；用户本轮明确要求优先。</p>
-                                            <hr class="sp-mem-divider">
-                                            <p class="sp-cfg-group">成人剧情模式（按角色保存）</p>
-                                            <div class="sp-mode-row" id="sp-adult-row"><!-- populated when settings opens --></div>
-                                        </div>
-                                    </details>
-                                </div>
-                            </details>
-
-                            <!-- ═══════════ 推进设置 ═══════════ -->
-                            <details class="sp-settings-layer" id="sp-settings-pace">
-                                <summary class="sp-settings-layer-title">推进设置</summary>
-                                <div class="sp-settings-layer-body">
-                                    <details class="sp-settings-section" id="sp-axis-section">
-                                        <summary class="sp-settings-section-title">日期与点</summary>
-                                        <div class="sp-settings-section-body">
-                                            <label class="sp-mode-opt"><input type="checkbox" id="sp-almanac-autodetect" ${getSettings().almanacAutoDetect !== false ? 'checked' : ''}><span>读不到时间戳时，用 API 兜底判定日期</span></label>
-                                            <label class="sp-mode-opt"><span>每</span><input id="sp-almanac-judge-interval" class="sp-input sp-interval-input" type="number" min="1" value="${escapeAttr(String(getAlmanacJudgeInterval()))}"><span>条 AI 回复兜底一次</span></label>
-                                            <p class="sp-cfg-hint">有戳时每楼直接读、<b>不调 API</b>；只有漏打戳、或戳没写月日（如「谷雨」）时，才隔几楼调一次 API 从正文推算日期补上。<b>关掉＝只认戳、绝不为日期调 API</b>。</p>
-                                            <label class="sp-mode-opt"><input type="checkbox" id="sp-schedule-autodetect" ${getSettings().scheduleAutoDetect === true ? 'checked' : ''}><span>点：后台自动跟随「今天」</span></label>
-                                            <p class="sp-cfg-hint">开＝「今天」一推进就<b>自动在后台重排点</b>到今天（<b>每次多一趟 API</b>）。<b>关（默认）＝点原地不动、不后台调 API</b>；你想让点对齐今天时，去点面板<b>手动刷新一次</b>即可（刷新出来的点就从今天起排）。不常用点、想省 API 的就别开。</p>
-                                        </div>
-                                    </details>
-                                    <details class="sp-settings-section" id="sp-pace-lines-section">
-                                        <summary class="sp-settings-section-title">线</summary>
-                                        <div class="sp-settings-section-body">
-                                            <p class="sp-cfg-group">推进策略</p>
-                                            <div class="sp-mode-row">
-                                                <label class="sp-mode-opt"><input type="radio" name="sp-lines-mode" value="turns" ${getLinesMode() === 'turns' ? 'checked' : ''}><span>回合制，每</span><input id="sp-lines-interval" class="sp-input sp-interval-input" type="number" min="1" value="${escapeAttr(String(getLinesInterval()))}"><span>条 AI 回复推进一次</span></label>
-                                                <label class="sp-mode-opt"><input type="radio" name="sp-lines-mode" value="days" ${getLinesMode() === 'days' ? 'checked' : ''}><span>时间制，按游戏内日期变化推进</span></label>
-                                                <label class="sp-mode-opt"><input type="radio" name="sp-lines-mode" value="manual" ${getLinesMode() === 'manual' ? 'checked' : ''}><span>手动推进，由用户点击按钮触发</span></label>
-                                            </div>
-                                        </div>
-                                    </details>
-                                    <details class="sp-settings-section" id="sp-outline-section">
-                                        <summary class="sp-settings-section-title">面</summary>
-                                        <div class="sp-settings-section-body">
-                                            <label class="sp-cfg-group">判定节奏</label>
-                                            <label class="sp-mode-opt"><span>每</span><input id="sp-outline-judge-interval" class="sp-input sp-interval-input" type="number" min="1" value="${escapeAttr(String(outlineFeature.judge.getInterval()))}"><span>条 AI 回复判定一次推进</span></label>
-                                            <p class="sp-cfg-hint">楼数越大越省 token、越迟钝；越小越灵敏、开销越高（<b>每次判定 = 一次额外 API</b>）。默认 3。</p>
-                                        </div>
-                                    </details>
-                                    <details class="sp-settings-section" id="sp-pace-ledger-section">
-                                        <summary class="sp-settings-section-title">刻度</summary>
-                                        <div class="sp-settings-section-body">
-                                            <label class="sp-mode-opt"><span>每</span><input id="sp-ledger-capture-interval" class="sp-input sp-interval-input" type="number" min="0" max="30" value="${escapeAttr(String(getLedgerCaptureInterval()))}"><span>条 AI 回复标注一次</span></label>
-                                            <label class="sp-mode-opt"><span>每</span><input id="sp-ledger-judge-interval" class="sp-input sp-interval-input" type="number" min="0" max="30" value="${escapeAttr(String(getLedgerJudgeInterval()))}"><span>条 AI 回复更新一次现状</span></label>
-                                            <p class="sp-cfg-hint">刻度开启时，间隔设为 0 只关闭对应自动任务，仍可手动标注或更新。默认每 5 条自动标注、每 4 条自动更新现状。依据前一条 AI 正文标注和更新，最新回复在下一条 AI 出现后纳入。</p>
-                                            <p class="sp-cfg-group">首次历史溯源范围</p>
-                                            <label class="sp-mode-opt"><input type="radio" name="sp-ledger-history-scope" value="recent" ${getSettings().ledgerHistoryScope !== 'all' && getSettings().ledgerHistoryScope !== 'custom' ? 'checked' : ''}><span>最近</span><input id="sp-ledger-history-limit" class="sp-input sp-interval-input" type="number" min="1" max="500" value="${escapeAttr(String(Math.max(1, Math.min(500, Number(getSettings().ledgerHistoryLimit) || 50))))}"><span>个有效历史角色回复（默认）</span></label>
-                                            <label class="sp-mode-opt"><input type="radio" name="sp-ledger-history-scope" value="all" ${getSettings().ledgerHistoryScope === 'all' ? 'checked' : ''}><span>全部有效历史角色回复</span></label>
-                                            <label class="sp-mode-opt"><input type="radio" name="sp-ledger-history-scope" value="custom" ${getSettings().ledgerHistoryScope === 'custom' ? 'checked' : ''}><span>自定真实楼号</span><input id="sp-ledger-history-start" class="sp-input sp-interval-input" type="number" min="0" value="${escapeAttr(String(Math.max(0, Number(getSettings().ledgerHistoryStartFloor) || 0)))}"><span>至</span><input id="sp-ledger-history-end" class="sp-input sp-interval-input" type="number" min="0" value="${escapeAttr(String(Math.max(0, Number(getSettings().ledgerHistoryEndFloor) || 0)))}"><span>楼</span></label>
-                                            <p class="sp-cfg-hint">范围只用于首次从旧到新查当前候选的来源；包含已隐藏的角色回复，排除用户楼与明确系统提示，每批最多 6 个有效楼。它与上面的自动触发间隔是两回事。</p>
-                                        </div>
-                                    </details>
-                                </div>
-                            </details>
-
-                            <!-- ═══════════ 数据设置 ═══════════ -->
-                            <details class="sp-settings-layer" id="sp-settings-data">
-                                <summary class="sp-settings-layer-title">数据设置</summary>
-                                <div class="sp-settings-layer-body">
-                                    <details class="sp-settings-section" id="sp-theater-template-section">
-                                        <summary class="sp-settings-section-title">小剧场模板库</summary>
-                                        <div class="sp-settings-section-body">
-                                            <p class="sp-cfg-hint">存于专用世界书 <code>构画-棱-小剧场模板</code>，全局共享、不进聊天文件、绝不注入 AI。棱输入区可点选模板起草；缓存用量与清理见“存储管理”。</p>
-                                            <div id="sp-theater-tpl-mgr" class="sp-theater-tpl-mgr"><div class="sp-theater-list-empty">（打开设置时自动加载）</div></div>
-                                        </div>
-                                    </details>
-                                    <details class="sp-settings-section" id="sp-storage-section">
-                                        <summary class="sp-settings-section-title">存储管理</summary>
-                                        <div class="sp-settings-section-body">
-                                            <p class="sp-cfg-hint">统管构画的数据占用，按存储位置分层。</p>
-                                            <div id="sp-storage-mode-card" class="sp-storage-mode-card" hidden>
-                                                <div class="sp-storage-group-head">旧构画数据需要迁回聊天</div>
-                                                <div id="sp-storage-mode-status" class="sp-cfg-hint"></div>
-                                                <div class="sp-mem-actions"><button id="sp-storage-return" class="sp-save-btn" type="button">迁回聊天</button></div>
-                                            </div>
-                                            <div class="sp-storage-mode-card">
-                                                <div class="sp-storage-group-head">当前聊天 · 按模块备份与迁入</div>
-                                                <p class="sp-cfg-hint">只处理你勾选的点、线、面、间、日历／历法或已保存小剧场。不会带走正文、记忆、刻度、设置、密钥、坐标收藏与本机草稿。</p>
-                                                <div class="sp-mem-actions">
-                                                    <button id="sp-storage-portable-export" class="sp-save-btn" type="button">${icon("file-export")} 导出数据</button>
-                                                    <button id="sp-storage-portable-import" class="sp-mem-btn" type="button">${icon("file-import")} 导入数据</button>
-                                                    <input id="sp-storage-portable-file" type="file" accept=".json,application/json" hidden>
-                                                </div>
-                                            </div>
-                                            <div id="sp-storage-body"><div class="sp-cfg-hint">（打开设置时自动统计…）</div></div>
-                                            <div class="sp-mem-actions"><button id="sp-storage-refresh" class="sp-mem-btn">刷新用量</button></div>
-                                        </div>
-                                    </details>
-                                    <details class="sp-settings-section" id="sp-diagnostics-section">
-                                        <summary class="sp-settings-section-title">诊断管理</summary>
-                                        <div class="sp-settings-section-body">
-                                            <div class="sp-diagnostics-block">
-                                                <div class="sp-cfg-group">AI 输入</div>
-                                                <p class="sp-cfg-hint"><strong>仅供本人排查。</strong>这里是最近一次实际发给 AI 的完整输入，可能包含最近聊天、上下文、世界书和提示词等敏感内容，不建议公开分享。</p>
-                                                <details class="sp-diagnostics-preview sp-diagnostics-preview-empty" id="sp-diagnostics-ai-input-preview">
-                                                    <summary class="sp-diagnostics-preview-title">查看最近 AI 输入</summary>
-                                                    <pre class="sp-diagnostics-pre" id="sp-diagnostics-ai-input-pre" aria-live="polite">（尚未发送请求）</pre>
-                                                    <div class="sp-diagnostics-actions" id="sp-diagnostics-ai-input-actions" hidden>
-                                                        <button class="sp-diagnostics-copy-btn" id="sp-diagnostics-ai-input-copy" type="button" disabled>${icon("copy")} 复制 AI 输入</button>
-                                                    </div>
-                                                </details>
-                                            </div>
-                                            <hr class="sp-mem-divider">
-                                            <div class="sp-diagnostics-block">
-                                                <div class="sp-cfg-group">请求诊断</div>
-                                                <p class="sp-cfg-hint"><strong>适合发给开发者。</strong>复制最近 30 条安全诊断日志；不含正文、提示词、API Key 或 URL。</p>
-                                                <button id="sp-diagnostic-export" class="sp-save-btn" type="button">${icon("copy")} 复制最近诊断日志</button>
-                                            </div>
-                                            <div class="sp-diagnostics-block">
-                                                <div class="sp-cfg-group">当前聊天诊断包</div>
-                                                <p class="sp-cfg-hint">包含两楼 AI 输入与原始回复，可能含剧情。它不是完整可导入备份，也不会包含 API 密钥、地址或请求头。</p>
-                                                <button id="sp-current-diagnostic-export" class="sp-save-btn" type="button">${icon("file-export")} 导出当前聊天诊断包</button>
-                                            </div>
-                                            <hr class="sp-mem-divider">
-                                            <div class="sp-diagnostics-block">
-                                                <div class="sp-cfg-group">窗口排查</div>
-                                                <p class="sp-cfg-hint">开始记录后返回间复现，收起键盘再回来复制。仅记录界面信息，一分钟后自动停止。</p>
-                                                <div class="sp-mem-actions">
-                                                    <button id="sp-window-diagnostic-start" class="sp-save-btn" type="button"><span id="sp-window-diagnostic-start-label">开始记录</span></button>
-                                                    <button id="sp-window-diagnostic-copy" class="sp-save-btn" type="button" title="复制窗口诊断" aria-label="复制窗口诊断" disabled>${icon("copy")} 复制结果</button>
-                                                    <button id="sp-window-diagnostic-export" class="sp-save-btn" type="button" title="导出窗口诊断文件" aria-label="导出窗口诊断文件" disabled>${icon("file-export")} 导出文件</button>
-                                                </div>
-                                                <span id="sp-window-diagnostic-status" class="sp-cfg-hint" role="status" aria-live="polite">尚未开始记录。</span>
-                                            </div>
-                                        </div>
-                                    </details>
-                                </div>
-                            </details>
-
-                        </div><!-- /sp-settings-body -->
-                        <div class="sp-settings-footer">
-                            <button id="sp-cfg-save" class="sp-save-btn">${icon("device-floppy")} 保存</button>
-                            <span id="sp-cfg-msg" class="sp-cfg-msg"></span>
-                        </div>
-                    </div><!-- /sp-settings-overlay -->
-
-                    <div class="sp-main">
-                        <div class="sp-body" id="sp-body">
-                            <div class="sp-empty">${icon("calendar")}<p>还没有点</p><div class="sp-point-empty-actions"><button class="sp-gen-btn" id="sp-gen-schedule-now">生成点</button><span class="sp-point-tools"><button class="sp-panel-refresh sp-open-daily-menu" title="今天吃点啥" aria-label="今天吃点啥">${icon("tools-kitchen-2")}</button><button class="sp-panel-refresh sp-open-wardrobe" title="今天穿点啥" aria-label="今天穿点啥">${icon("hanger")}</button></span></div></div>
-                        </div>
-
-                        <div class="sp-outline-wrap" id="sp-outline-wrap" style="display:none">
-                            <div class="sp-schedule-header sp-outline-header">
-                                <span class="sp-outline-title">故事面</span>
-                                <span class="sp-schedule-label" id="sp-outline-node-count">0 个节点</span>
-                                <button class="sp-panel-refresh sp-refresh-outline" title="重新生成面" aria-label="重新生成面">${icon("refresh")}</button>
-                            </div>
-                            <div class="sp-jump-hint">想先讨论或调整面？去「间」说说想法：<button type="button" class="sp-jump-link" id="sp-open-space-discussion">去间讨论草稿 →</button></div>
-                            <div class="sp-outline-failure-slot" id="sp-outline-failure-slot"></div>
-                            <div class="sp-outline-beats" id="sp-outline-beats">
-                                <div class="sp-empty">${icon("polygon")}<p>当前还没有面。可点［生成面］直接生成正式稿；也可去「间」讨论并生成草稿，满意后点［应用到面］。</p><button class="sp-gen-btn sp-outline-gen-btn" id="sp-gen-outline-now">生成面</button></div>
-                            </div>
-                        </div>
-
-                        <div class="sp-lines-wrap" id="sp-lines-wrap" style="display:none">
-                            <div class="sp-lines-toolbar" id="sp-lines-toolbar"></div>
-                            <div class="sp-lines-list" id="sp-lines-list">
-                                ${renderEmptyLinesState()}
-                            </div>
-                        </div>
-
-                        <div class="sp-space-wrap" id="sp-space-wrap" style="display:none;flex-direction:column;flex:1;min-height:0">
-                            <div class="sp-space-pages" id="sp-space-pages" role="tablist" aria-label="讨论窗口" hidden>
-                                <span class="sp-space-page" data-space-page-slot="1" role="presentation">
-                                    <button type="button" role="tab" data-space-page="1" aria-selected="true">窗口1</button>
-                                    <button type="button" class="sp-icon-btn sp-space-page-close" data-space-close-page="1" title="关闭窗口1" aria-label="关闭窗口1">${icon("x")}</button>
-                                </span>
-                                <span class="sp-space-page" data-space-page-slot="2" role="presentation">
-                                    <button type="button" role="tab" data-space-page="2" aria-selected="false" tabindex="-1">窗口2</button>
-                                    <button type="button" class="sp-icon-btn sp-space-page-close" data-space-close-page="2" title="关闭窗口2" aria-label="关闭窗口2">${icon("x")}</button>
-                                </span>
-                            </div>
-                            <div class="sp-space-failure-slot" id="sp-space-failure-slot"></div>
-                            <div class="sp-chat-msgs" id="sp-space-msgs"></div>
-                            <div class="sp-chat-input-row">
-                                <div class="sp-action-menu sp-space-more-menu">
-                                    <button type="button" id="sp-space-more" class="sp-icon-btn sp-action-menu-toggle" title="更多" aria-label="更多讨论操作" aria-expanded="false" aria-controls="sp-space-more-list">${icon("dots-vertical")}</button>
-                                    <div class="sp-action-menu-list" id="sp-space-more-list" hidden>
-                                        <button type="button" id="sp-space-add-page" class="sp-action-menu-item">${icon("plus")}新增</button>
-                                        <button type="button" id="sp-space-clear" class="sp-action-menu-item">${icon("clear-all")}清屏</button>
-                                    </div>
-                                </div>
-                                <textarea id="sp-space-input" class="sp-input sp-chat-input-ta" rows="1" placeholder="聊点什么？"></textarea>
-                                <button id="sp-space-send" class="sp-icon-btn" title="发送">${icon("send")}</button>
-                            </div>
-                        </div>
-
-                        <div class="sp-theater-wrap" id="sp-theater-wrap" style="display:none;flex-direction:column;flex:1;min-height:0">
-                            <div class="sp-theater-failure-slot" id="sp-theater-failure-slot"></div>
-                            <div class="sp-theater-body" id="sp-theater-body"></div>
-                        </div>
-
-                        <div class="sp-anchor-wrap" id="sp-anchor-wrap" style="display:none;flex-direction:column;flex:1;min-height:0">
-                            <div class="sp-anchor-body" id="sp-anchor-body"></div>
-                        </div>
-
-                        <div class="sp-almanac-wrap" id="sp-almanac-wrap" style="display:none;flex-direction:column;flex:1;min-height:0"></div>
-                    </div><!-- /sp-main -->
-
-                </div><!-- /sp-content-col -->
-
-                <div class="sp-resize-handle" id="sp-resize-handle">
-                    ${icon("arrows-maximize")}
-                </div>
-            </div>`;
+    const settings = getSettings();
+    const html = renderPanelTemplate({
+        settings, hasCustomApi, showFab: fabEnabled(),
+        themeTitle: themeToggleTitle(), themeIcon: themeToggleIcon(),
+        clockStatus: storyClockStatusCopy(storyClockController.refresh()),
+        emptyLines: renderEmptyLinesState(),
+        linesMode: getLinesMode(), linesInterval: getLinesInterval(),
+        dashedKeepCount: linesFeature.dashed.normalizeKeepCount(settings.dashedKeepCount),
+        outlineInterval: outlineFeature.judge.getInterval(),
+        almanacInterval: getAlmanacJudgeInterval(),
+        captureInterval: getLedgerCaptureInterval(), judgeInterval: getLedgerJudgeInterval(),
+    });
     // id/类留在 light DOM 的 host 上，供开关、主题与可见性判断操作；窗口内容放入 shadow root，
     // openSchedule/closePanel 的 show/hide、applyTheme 的类切换、各 is(':visible')
     // 判断的操作对象不变；窗口内容整体进 shadow root，ST 全局 button/input/滚动条/
@@ -4136,15 +3397,7 @@ function injectModal() {
     host.style.cssText = 'display:none;position:fixed;inset:0;width:100dvw;height:100dvh;pointer-events:none;z-index:2000001';
     const root = host.attachShadow({ mode: 'open' });
     _spShadow = root;
-    // 键盘边界：shadow 内 input 的 keydown 是 composed 事件，冒泡到 document 时 ST 的
-    // isInputElementInFocus() 读 document.activeElement = 宿主 div（非 shadow 内 input）→ 守卫
-    // 失效 → 方向键等触发重roll/swipe。在 shadowRoot（冒泡先经此、后到 document；此处 target 不
-    // retarget、是真实 input）截断输入框内非 Esc 按键。放行 Esc：各全屏/菜单的 document 级退出仍需收到。
-    root.addEventListener('keydown', ev => {
-        if (ev.key === 'Escape') return;
-        const t = ev.target;
-        if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) ev.stopPropagation();
-    });
+    bindInputKeys(root);
     // shadow 内第一层 wrapper 必须带 sp-root + 主题类：style.css 的 `.sp-root ...` 前缀选择器、
     // .sp-night/.sp-day 色板、.sp-forced-* 强制主题覆盖全靠它匹配
     // （applyTheme 同步它的主题类）。display:contents 不产生布局盒子，
@@ -4167,7 +3420,21 @@ function injectModal() {
         updateFeedbackSlot.appendChild(pluginUpdatesView.feedback);
     });
 
+    bindPanelControls(host);
+    bindStoryPanelEvents();
+    bindAlmanacPanelEvents();
+    bindPanelNavigation();
+    bindGeneralSettings();
+    bindGenerationSettings();
+    bindFontSettings();
+    bindAutomationSettings();
+    bindDayTabsAndWindowHandles();
+    bindMemoryHandlers();
+    bindTheaterHandlers();
+    bindStorageHandlers();
+}
 
+function bindPanelControls(host) {
     // 排除卡只允许操作设置；捕获阶段拦下残留业务 DOM，避免任何旧页面按钮先于委托门控执行。
     _spShadow.addEventListener('click', event => {
         if (!currentCharacterExcluded()) return;
@@ -4223,7 +3490,9 @@ function injectModal() {
     $in('#sp-diagnostics-ai-input-copy').on('click', function () {
         void copyLastDebugPayload();
     });
+}
 
+function bindStoryPanelEvents() {
     outlineFeature.bindUi();
 
     spaceFeature.bindUi();
@@ -4397,10 +3666,10 @@ function injectModal() {
     $in('#sp-body').on('click', '#sp-abort-generate', abortScheduleGen);
     $linesWrap.on('click', '#sp-abort-lines', abortLinesGen);
 
-    // ── 棱（小剧场）事件：优先使用注入式 UI，无 UI 时走兼容入口 ──
-    const $theater = $in('#sp-theater-wrap');
-    theaterFeature.bindUi($theater);
+    theaterFeature.bindUi($in('#sp-theater-wrap'));
+}
 
+function bindAlmanacPanelEvents() {
     // ── 历（日历）事件（委托到 #sp-almanac-wrap，两个 sheet 动态重渲染）──
     const $almanac = $in('#sp-almanac-wrap');
     $almanac.on('click', '.sp-alm-sheet-btn', function () { almSetSheet($(this).attr('data-sheet')); });
@@ -4525,121 +3794,13 @@ function injectModal() {
     $almanac.on('click', '.sp-alm-editor-save', saveAlmanacEditor);
     $almanac.on('click', '.sp-alm-editor-cancel, .sp-alm-editor-back', closeAlmanacEditor);
     $almanac.on('input', '#sp-alm-f-month, #sp-alm-f-day, #sp-alm-f-days', almRenderWdHint);
-    // 历法管理使用同一内联容器；所有正式写入只从 commitCalendarDesc 汇流。
-    $almanac.on('click', '.sp-alm-manager-back', closeCalendarManager);
-    $almanac.on('click', '.sp-alm-manager-chat-link', async function () {
-        const filled = await openPluginViewWithPrefill('space', '#sp-space-input', '我想为当前世界设计一套自定义历法。请结合世界观和我讨论纪年名、月份数量、每个月的名称与天数；讨论定稿后，请整理成可应用的完整历法方案。');
-        if (!filled) showToast('已经打开间，但没有找到输入框，请手动填写历法需求', null, true);
-        else if (getSettings().notifyMode !== 'off') showToast('已把历法需求预填到间');
+    bindCalendarManagerEvents($almanac, {
+        $inAll, axisCalendarManager, customDialog, closeCalendarManager,
+        openPluginViewWithPrefill, renderAlmanacPanel, showToast,
     });
-    $almanac.on('click', '.sp-alm-manager-edit-start', function () {
-        axisCalendarManager.startEditing();
-    });
-    $almanac.on('click', '.sp-alm-manager-edit-cancel', function () {
-        axisCalendarManager.cancelEditing();
-    });
-    $almanac.on('click', '.sp-alm-manager-add-month', function () {
-        axisCalendarManager.addMonth();
-    });
-    $almanac.on('click', '.sp-alm-manager-month-delete', async function () {
-        const index = Number($(this).closest('.sp-alm-manager-month-row').attr('data-index'));
-        await axisCalendarManager.deleteMonth(index);
-    });
-    $almanac.on('click', '.sp-alm-manager-month-copy', function () {
-        const index = Number($(this).closest('.sp-alm-manager-month-row').attr('data-index'));
-        axisCalendarManager.copyMonth(index);
-    });
-    $almanac.on('click', '.sp-alm-manager-month-up, .sp-alm-manager-month-down', function () {
-        const index = Number($(this).closest('.sp-alm-manager-month-row').attr('data-index'));
-        const movingUp = $(this).hasClass('sp-alm-manager-month-up');
-        axisCalendarManager.moveMonth(index, movingUp ? -1 : 1);
-    });
-    $almanac.on('input', '.sp-alm-manager-edit-fields input', function () {
-        if (!axisCalendarManager.hasError()) return;
-        axisCalendarManager.clearError();
-        $inAll('#sp-almanac-wrap .sp-alm-manager-error').remove();
-    });
-    $almanac.on('click', '.sp-alm-manager-edit-save', async function () {
-        const result = await axisCalendarManager.saveDraft();
-        if (!result.ok) {
-            if (result.cancelled) return;
-            const message = result.error || '历法保存失败';
-            showToast(message, null, true);
-            return;
-        }
-        if (getSettings().notifyMode !== 'off') showToast(`历法已更新：${calendarSummary(result.cal)}`);
-    });
-    $almanac.on('click', '.sp-alm-manager-template-head', function () {
-        axisCalendarManager.toggleTemplates();
-    });
-    $almanac.on('click', '.sp-alm-manager-template-save-current', async function () {
-        const list = loadCalendarTemplates();
-        const name = await customDialog.prompt({
-            title: '保存当前历法为模板',
-            body: '为当前历法填写一个便于识别的模板名称。',
-            initialValue: loadCalDesc().era || '',
-            placeholder: '模板名称',
-            maxLength: CALENDAR_TEMPLATE_NAME_LENGTH,
-            validate: value => !value ? '请填写模板名称' : (list.some(template => template.name === value) ? '模板名称已存在，请换一个名称' : ''),
-        });
-        if (name == null || !axisCalendarManager.isOpen()) return;
-        const result = await axisCalendarManager.create({ name, calendar: loadCalDesc() });
-        if (!result.ok) showToast(result.error || '模板保存失败', null, true);
-    });
-    $almanac.on('click', '.sp-alm-manager-template-rename', async function () {
-        const id = $(this).attr('data-id');
-        const list = loadCalendarTemplates();
-        const template = axisCalendarManager.template(id);
-        if (!template) { showToast('模板已不存在', null, true); renderAlmanacPanel(); return; }
-        const name = await customDialog.prompt({
-            title: '重命名历法模板',
-            body: '填写一个便于识别的新名称。',
-            initialValue: template.name,
-            placeholder: '模板名称',
-            maxLength: CALENDAR_TEMPLATE_NAME_LENGTH,
-            validate: value => !value ? '请填写模板名称' : (list.some(item => item.id !== id && item.name === value) ? '模板名称已存在，请换一个名称' : ''),
-        });
-        if (name == null || !axisCalendarManager.isOpen() || name === template.name) return;
-        const result = await axisCalendarManager.rename(id, name);
-        if (!result.ok) showToast(result.error || '模板重命名失败', null, true);
-    });
-    $almanac.on('click', '.sp-alm-manager-template-apply', async function () {
-        const id = $(this).attr('data-id');
-        const template = axisCalendarManager.template(id);
-        if (!template) { showToast('模板已不存在', null, true); renderAlmanacPanel(); return; }
-        const ok = await customDialog.confirm({ title: '应用历法模板', body: `确定用「${template.name}」覆盖当前历法吗？`, confirmText: '应用', cancelText: '取消' });
-        if (!ok || !axisCalendarManager.isOpen()) return;
-        const result = await axisCalendarManager.apply(id);
-        if (!result.ok) { if (!result.cancelled) showToast(result.error || '模板应用失败', null, true); return; }
-        axisCalendarManager.cancelEditing();
-        renderAlmanacPanel({ reveal: { kind: 'template', id: template.id }, focus: { kind: 'template', id: template.id, selector: '.sp-alm-manager-template-apply' } });
-        if (getSettings().notifyMode !== 'off') showToast(`已应用历法模板：${template.name}`);
-    });
-    $almanac.on('click', '.sp-alm-manager-template-delete', async function () {
-        const id = $(this).attr('data-id');
-        const template = axisCalendarManager.template(id);
-        if (!template) { showToast('模板已不存在', null, true); renderAlmanacPanel(); return; }
-        const result = await axisCalendarManager.delete(id, { confirm: () => customDialog.confirm({ title: '删除历法模板', body: `确定删除「${template.name}」吗？角色卡绑定也会一并解除。`, confirmText: '删除', cancelText: '取消' }) });
-        if (!result.ok && result.reason !== 'cancelled') showToast(result.error || '模板删除失败', null, true);
-    });
-    $almanac.on('click', '.sp-alm-manager-template-bind', function () {
-        const id = $(this).attr('data-id');
-        const opening = axisCalendarManager.bindingId() !== id;
-        axisCalendarManager.setBindingView(id, opening);
-    });
-    $almanac.on('input', '.sp-alm-manager-bind-search', function () {
-        if (!axisCalendarManager.isOpen()) return;
-        axisCalendarManager.setBindingQuery($(this).val());
-        const id = $(this).attr('data-template-id');
-        $(this).closest('.sp-alm-manager-bind-panel').find('.sp-alm-manager-bind-results').html(axisCalendarManager.renderBindingOptions(id));
-    });
-    $almanac.on('click', '.sp-alm-manager-bind-option', async function () {
-        await axisCalendarManager.updateBinding($(this).attr('data-avatar'), $(this).attr('data-template-id'));
-    });
-    $almanac.on('click', '.sp-alm-manager-bind-chip-remove', async function () {
-        await axisCalendarManager.updateBinding($(this).attr('data-avatar'), null, $(this).attr('data-template-id'));
-    });
+}
 
+function bindPanelNavigation() {
     // action 菜单位于 shadow 内，外点判断必须使用 composedPath；合成事件无路径时按外部点击关闭。
     $(document).off('click.spActionMenu').on('click.spActionMenu', function (event) {
         if (!(event.originalEvent?.composedPath?.() || []).some(el => el instanceof Element && el.matches('.sp-action-menu'))) closeActionMenus();
@@ -4651,7 +3812,9 @@ function injectModal() {
 
     // Sidebar buttons and direct QR commands share this route so view lifecycle stays identical.
     $in('.sp-root').on('click', '.sp-view-btn', function () { handleViewButtonClick($(this)); });
+}
 
+function bindGeneralSettings() {
     $in('#sp-cfg-save').on('click', function () {
         const $msg = $in('#sp-cfg-msg');
         $msg.text('已自动保存 ✓');
@@ -4690,7 +3853,6 @@ function injectModal() {
         void syncQuickReplyShortcuts(getSettings().quickReplyShortcutKeys);
     });
     renderApiPresetList();
-    renderUtilityPresetList();
     $in('#sp-scale-row').on('change.autoSave', 'input[name="sp-lines-scale"]', function () {
         const charKey = charStableKey(getContext());
         if (!charKey) return;
@@ -4709,6 +3871,9 @@ function injectModal() {
         if (!charKey) return;
         setAdultMode(charKey, this.value);
     });
+}
+
+function bindGenerationSettings() {
     // 插件总开关：立刻生效——关则全隐身（藏球/清楼内块/断后台/撤注入），开则按各子开关恢复。
     // 用 stSaveSettings 立即落盘，避免用户切完立刻刷新丢状态。
     $in('#sp-plugin-enabled').on('change', function () {
@@ -4854,6 +4019,9 @@ function injectModal() {
         saveSettingsDebounced();
         almanacJudgeCounter = 0;
     });
+}
+
+function bindFontSettings() {
     // 界面字号缩放：−/＋ 各 ±5%，夹 0.8–1.3、吸附到 0.05 网格；写 --sp-scale（即时生效）+ 存 uiScale + 回填读数。
     function applyUiScale(v) {
         const s = Math.min(1.3, Math.max(0.8, Math.round(v * 20) / 20));
@@ -4896,6 +4064,9 @@ function injectModal() {
         applyUiFont();
         showToast('已恢复默认字体');
     });
+}
+
+function bindAutomationSettings() {
     // 点·后台自动跟随「今天」：只写值。点无独立判定车，跟随经 runAnchorAftermath 门控，无计数器可重置。
     $in('#sp-schedule-autodetect').on('change', function () {
         getSettings().scheduleAutoDetect = this.checked;
@@ -4956,7 +4127,9 @@ function injectModal() {
         coordinateRuntime?.feature?.scanButtons();
     });
     $in('#sp-lines-interval').on('input change', function () { const n = Number(this.value); if (!Number.isInteger(n) || n < 1) return; saveLinesInterval(n); this.value = String(n); });
+}
 
+function bindDayTabsAndWindowHandles() {
     $in('#sp-body').on('click', '.sp-tab', function () {
         const rawDay = String($(this).attr('data-day') || '').trim().toLowerCase();
         const $track = $(this).closest('#sp-body').find('.sp-days-track').first();
@@ -4969,8 +4142,6 @@ function injectModal() {
         $track.css('transform', `translateX(-${idx * 100 / total}%)`);
     });
 
-    // Desktop drag: content header acts as the handle (like a title bar).
-    // Skipped on mobile — near-fullscreen sheet doesn't move.
     const dragHandle = inEl('.sp-content-head');
     if (dragHandle) {
         dragHandle.addEventListener('mousedown',  onDragStart);
@@ -4978,10 +4149,6 @@ function injectModal() {
     }
     $in('#sp-resize-handle').on('mousedown', onResizeStart);
     inEl('#sp-resize-handle')?.addEventListener('touchstart', onResizeStart, { passive: false });
-
-    bindMemoryHandlers();
-    bindTheaterHandlers();
-    bindStorageHandlers();
 }
 
 // ─── View (我 / TA) ───────────────────────────────────────────────────────────
@@ -5057,7 +4224,7 @@ function switchToCharView() {
     $inAll('.sp-view-btn').removeClass('sp-view-active');
     $inAll(`.sp-view-btn[data-view="char"]`).addClass('sp-view-active');
     // .off().on() prevents duplicate bindings on repeated calls
-    $in('#sp-char-name-input').off('keydown.charview').on('keydown.charview', e => { if (e.key === 'Enter') confirmCharView(); });
+    $in('#sp-char-name-input').off('keydown.charview').on('keydown.charview', e => { if (e.key === 'Enter' && !isComposingKey(e)) confirmCharView(); });
     $in('#sp-char-name-confirm').off('click.charview').on('click.charview', confirmCharView);
     // 点 chip：填进输入框（不直接确认，留一步给用户改），聚焦到末尾。
     $inAll('.sp-char-recent-chip').off('click.charview').on('click.charview', function () {
@@ -5531,150 +4698,8 @@ function setBody(html) {
     else $body.prepend(failureHtml);
 }
 
-function renderDailyMenuCard({ busy = dailyMenuController?.busy?.() || false, index = null } = {}) {
-    const host = _spDialogShadow?.querySelector('#sp-daily-menu-content');
-    if (!host) return;
-    renderDailyMenuView(host, readStore(keyDesc('daily-menu', 'user', '')), { escapeHtml, busy, controller: dailyMenuImageController, index });
-}
-
-function openDailyMenuDialog() {
-    if (!_spDialogShadow || _spDialogShadow.querySelector('#sp-daily-menu-dialog')) return;
-    const overlay = document.createElement('div');
-    overlay.id = 'sp-daily-menu-dialog';
-    const forcedTheme = (getSettings().themeMode || 'auto') !== 'auto' ? ` sp-forced-${currentTheme}` : '';
-    overlay.className = `sp-dialog-overlay sp-daily-menu-overlay sp-root sp-${currentTheme}${forcedTheme}`;
-    overlay.setAttribute('role', 'dialog');
-    overlay.setAttribute('aria-modal', 'true');
-    overlay.setAttribute('aria-labelledby', 'sp-daily-menu-dialog-title');
-    overlay.innerHTML = `<section class="sp-dialog-sheet sp-daily-menu-sheet">
-        <header class="sp-daily-menu-dialog-head">
-            <h2 id="sp-daily-menu-dialog-title">今天吃点啥</h2>
-            <button class="sp-daily-menu-dialog-close" type="button" data-daily-menu-close aria-label="关闭今天吃点啥" title="关闭">${icon("x")}</button>
-        </header>
-        <div id="sp-daily-menu-content" class="sp-daily-menu-content"></div>
-    </section>`;
-    _spDialogShadow.querySelector('#sp-dialog-overlay-host')?.appendChild(overlay);
-    renderDailyMenuCard();
-    overlay.querySelector('[data-daily-menu-close]')?.focus();
-}
-
-function bindDailyMenuDialogEvents() {
-    const host = _spDialogShadow?.querySelector('#sp-dialog-overlay-host');
-    if (!host) return;
-    host.addEventListener('click', event => {
-        const close = event.target.closest?.('[data-daily-menu-close]');
-        const overlay = event.target.closest?.('#sp-daily-menu-dialog');
-        if (close || (overlay && event.target === overlay)) {
-            disposeDailyMenuImages(overlay);
-            overlay?.remove();
-            return;
-        }
-        const imageToggle = event.target.closest?.('.sp-daily-menu-image-toggle, .sp-daily-menu-description');
-        if (imageToggle && overlay) {
-            if (imageToggle.classList.contains('sp-daily-menu-description') && (_spDialogShadow.getSelection?.() || window.getSelection())?.toString()) return;
-            const drawer = imageToggle.closest('.sp-daily-menu-image');
-            const toggle = drawer.querySelector('.sp-daily-menu-image-toggle');
-            setDailyMenuImageExpanded(drawer, toggle.getAttribute('aria-expanded') !== 'true');
-            refreshDailyMenuImageDrawer(drawer, readStore(keyDesc('daily-menu', 'user', '')), dailyMenuImageController, escapeHtml);
-            return;
-        }
-        const imageAction = event.target.closest?.('.sp-daily-menu-image-generate, .sp-daily-menu-image-cancel');
-        if (imageAction && overlay) {
-            const index = Number(imageAction.closest('.sp-daily-menu-image').dataset.menuImageIndex);
-            if (imageAction.classList.contains('sp-daily-menu-image-cancel')) dailyMenuImageController.cancel(readStore(keyDesc('daily-menu', 'user', '')), index);
-            else {
-                setDailyMenuImageExpanded(imageAction.closest('.sp-daily-menu-image'), true);
-                void dailyMenuImageController.run(index);
-            }
-            return;
-        }
-        const action = event.target.closest?.('.sp-daily-menu-generate, .sp-daily-menu-cancel');
-        if (!action || !event.target.closest?.('#sp-daily-menu-dialog')) return;
-        if (action.classList.contains('sp-daily-menu-cancel')) dailyMenuController?.cancel('user-cancel');
-        else void dailyMenuController?.run();
-    });
-    host.addEventListener('error', event => showDailyMenuImageError(event.target), true);
-    host.addEventListener('keydown', event => {
-        if (event.key !== 'Escape') return;
-        const overlay = event.target.closest?.('#sp-daily-menu-dialog');
-        if (overlay) { disposeDailyMenuImages(overlay); overlay.remove(); }
-    });
-}
-
-function renderWardrobeCard({ busy = wardrobeController?.busy?.() || false, index = null } = {}) {
-    const host = _spDialogShadow?.querySelector('#sp-wardrobe-content');
-    if (!host) return;
-    renderWardrobeView(host, readStore(keyDesc('wardrobe', 'user', '')), { escapeHtml, busy, controller: wardrobeImageController, index });
-}
-
-function openWardrobeDialog() {
-    if (!_spDialogShadow || _spDialogShadow.querySelector('#sp-wardrobe-dialog')) return;
-    const overlay = document.createElement('div');
-    overlay.id = 'sp-wardrobe-dialog';
-    const forcedTheme = (getSettings().themeMode || 'auto') !== 'auto' ? ` sp-forced-${currentTheme}` : '';
-    overlay.className = `sp-dialog-overlay sp-wardrobe-overlay sp-root sp-${currentTheme}${forcedTheme}`;
-    overlay.setAttribute('role', 'dialog');
-    overlay.setAttribute('aria-modal', 'true');
-    overlay.setAttribute('aria-labelledby', 'sp-wardrobe-dialog-title');
-    overlay.innerHTML = `<section class="sp-dialog-sheet sp-wardrobe-sheet">
-        <header class="sp-wardrobe-dialog-head">
-            <h2 id="sp-wardrobe-dialog-title">今天穿点啥</h2>
-            <button class="sp-wardrobe-dialog-close" type="button" data-wardrobe-close aria-label="关闭今天穿点啥" title="关闭">${icon("x")}</button>
-        </header>
-        <div id="sp-wardrobe-content" class="sp-wardrobe-content"></div>
-    </section>`;
-    _spDialogShadow.querySelector('#sp-dialog-overlay-host')?.appendChild(overlay);
-    renderWardrobeCard();
-    overlay.querySelector('[data-wardrobe-close]')?.focus();
-}
-
-function bindWardrobeDialogEvents() {
-    const host = _spDialogShadow?.querySelector('#sp-dialog-overlay-host');
-    if (!host) return;
-    host.addEventListener('click', event => {
-        const close = event.target.closest?.('[data-wardrobe-close]');
-        const overlay = event.target.closest?.('#sp-wardrobe-dialog');
-        if (close || (overlay && event.target === overlay)) {
-            disposeWardrobeImages(overlay);
-            overlay?.remove();
-            return;
-        }
-        const imageToggle = event.target.closest?.('.sp-wardrobe-image-toggle, .sp-wardrobe-description');
-        if (imageToggle && overlay) {
-            if (imageToggle.classList.contains('sp-wardrobe-description') && (_spDialogShadow.getSelection?.() || window.getSelection())?.toString()) return;
-            const drawer = imageToggle.closest('.sp-wardrobe-image');
-            const toggle = drawer.querySelector('.sp-wardrobe-image-toggle');
-            setWardrobeImageExpanded(drawer, toggle.getAttribute('aria-expanded') !== 'true');
-            refreshWardrobeImageDrawer(drawer, readStore(keyDesc('wardrobe', 'user', '')), wardrobeImageController, escapeHtml);
-            return;
-        }
-        const imageAction = event.target.closest?.('.sp-wardrobe-image-generate, .sp-wardrobe-image-cancel');
-        if (imageAction && overlay) {
-            const index = Number(imageAction.closest('.sp-wardrobe-image').dataset.wardrobeImageIndex);
-            if (imageAction.classList.contains('sp-wardrobe-image-cancel')) wardrobeImageController.cancel(readStore(keyDesc('wardrobe', 'user', '')), index);
-            else {
-                setWardrobeImageExpanded(imageAction.closest('.sp-wardrobe-image'), true);
-                void wardrobeImageController.run(index);
-            }
-            return;
-        }
-        const action = event.target.closest?.('.sp-wardrobe-generate, .sp-wardrobe-cancel');
-        if (!action || !event.target.closest?.('#sp-wardrobe-dialog')) return;
-        if (action.classList.contains('sp-wardrobe-cancel')) wardrobeController?.cancel('user-cancel');
-        else void wardrobeController?.run();
-    });
-    host.addEventListener('error', event => showWardrobeImageError(event.target), true);
-    host.addEventListener('keydown', event => {
-        if (event.key !== 'Escape') return;
-        const overlay = event.target.closest?.('#sp-wardrobe-dialog');
-        if (overlay) { disposeWardrobeImages(overlay); overlay.remove(); }
-    });
-}
-
 // ─── Memory pre-check helpers ─────────────────────────────────────────────────
-// Show a one-time toast when memory schema migration wiped this chat's summaries.
-// Called from CHAT_CHANGED and openSchedule so users see it on the next chat
-// switch OR the first time they open the panel post-upgrade.
+// 兼容旧版本已写入的升级通知。现版保留原摘要，状态显示在记忆面板。
 function checkMemoryMigrationNotice() {
     if (currentCharacterExcluded()) return;
     const _ms = getSettings();
@@ -6056,19 +5081,6 @@ async function generate(ctx, userName, charName, perspective = 'user', signal = 
 }
 
 
-// ─── World-info entry filter (per chat) ───────────────────────────────────────
-// New model: extension_settings[PLUGIN_ID].wiSelectionByChat[chatKey]
-// = { version: 1, decisions: { ["worldName::uid"]: boolean } }.
-// Every key is initialized exactly once from the host switch, then belongs to this chat.
-// Legacy wiFilter / wiFilterByChat remain read-only migration sources.
-//
-// charKey 使用角色卡 avatar 文件名；characterId 是可随角色列表重排的数组下标，不能作为持久设置键。
-// 数字键旧数据不迁移，避免把已漂移的设置认领给错误角色。
-function charStableKey(ctx) {
-    const c = ctx?.characters?.[ctx?.characterId];
-    return c?.avatar || null;   // 无角色（群聊/未选卡）→ null，各 getter 守卫返回默认
-}
-
 async function restoreCurrentCharacterAfterExclusion() {
     if (currentCharacterExcluded()) return false;
     const migration = store.migrateChatFromLocalStorage(getContext().chatId);
@@ -6094,107 +5106,6 @@ async function restoreCurrentCharacterAfterExclusion() {
     void renderStorageUsage();
     void renderCurrentChatStorageMode();
     return true;
-}
-
-function getLegacyWiFilter() {
-    const s = getSettings();
-    if (!s.wiFilter) s.wiFilter = {};
-    return s.wiFilter;
-}
-
-function chatStableKey(ctx) {
-    const hash = String(ctx?.chatMetadata?.chat_id_hash || '').trim();
-    if (hash) return `hash:${hash}`;
-    const chatId = String(ctx?.chatId || '').trim();
-    const avatar = String(charStableKey(ctx) || '').trim();
-    return chatId && avatar ? `legacy:${avatar}:${chatId}` : null;
-}
-
-function getLegacyWiFilterByChat() {
-    const s = getSettings();
-    if (!s.wiFilterByChat || typeof s.wiFilterByChat !== 'object' || Array.isArray(s.wiFilterByChat)) s.wiFilterByChat = {};
-    return s.wiFilterByChat;
-}
-
-function getWiSelectionByChat() {
-    const s = getSettings();
-    if (!s.wiSelectionByChat || typeof s.wiSelectionByChat !== 'object' || Array.isArray(s.wiSelectionByChat)) s.wiSelectionByChat = {};
-    return s.wiSelectionByChat;
-}
-
-function getLegacyDisabledKeys(ctx) {
-    const chatKey = chatStableKey(ctx);
-    if (chatKey) {
-        const byChat = getLegacyWiFilterByChat();
-        // An explicitly stored empty chat bucket means "all formerly visible entries allowed".
-        if (Object.prototype.hasOwnProperty.call(byChat, chatKey)) {
-            return Array.isArray(byChat[chatKey]) ? byChat[chatKey] : [];
-        }
-    }
-    const charKey = charStableKey(ctx);
-    const byCharacter = getLegacyWiFilter();
-    return charKey && Array.isArray(byCharacter[charKey]) ? byCharacter[charKey] : [];
-}
-
-function ensureCurrentWiSelection(ctx, entries) {
-    const chatKey = chatStableKey(ctx);
-    const stored = chatKey ? getWiSelectionByChat()[chatKey] : null;
-    const initialized = initializeWorldInfoSelection({
-        stored,
-        candidates: entries,
-        legacyDisabled: getLegacyDisabledKeys(ctx),
-    });
-    if (chatKey && initialized.changed) {
-        getWiSelectionByChat()[chatKey] = initialized.bucket;
-        saveSettingsDebounced();
-    }
-    return initialized.bucket;
-}
-
-function setCurrentWiSelection(ctx, bucket) {
-    const chatKey = chatStableKey(ctx);
-    const normalized = normalizeWorldInfoSelectionBucket(bucket);
-    if (!chatKey || !normalized) return;
-    getWiSelectionByChat()[chatKey] = normalized;
-    saveSettingsDebounced();
-}
-
-function saveCurrentWiSelection() {
-    const ctx = getContext();
-    const chatKey = chatStableKey(ctx);
-    if (!chatKey) return;
-    const visible = [];
-    $inAll('#sp-wi-list .sp-wi-cb').each(function () { visible.push({ key: $(this).data('key'), checked: this.checked }); });
-    const current = ensureCurrentWiSelection(ctx, [..._wiEntryCache.values()]);
-    const merged = mergeWorldInfoSelection(current, visible);
-    if (merged.changed) setCurrentWiSelection(ctx, merged.bucket);
-}
-
-// ─── World-book global exclusion ────────────────────────────────────────────
-// 全局、按书名（非按条目、也非按角色卡）。被排除的书构画**一律不读**——优先级高于「角色卡
-// 关联 / 全局启用 / persona 链接」任何一条收录途径（这类书通常是给主楼 AI 读的，不该混进
-// 点/线/轴/暗历的判定）。剔除发生在 getCharBookEntries 末尾这一咽喉处，故连设置里「按角色卡
-// 挑选」列表也不再显示被排除的书。存 extension_settings[PLUGIN_ID].wiExcludeBooks = [书名,…]
-// （书名即 ctx.getWorldInfoNames() 的项）。照 wiFilter 的懒创建：无 DEFAULT_SETTINGS 项，getter 兜空。
-function getWiExcludeSet() {
-    const s = getSettings();
-    const arr = Array.isArray(s.wiExcludeBooks) ? s.wiExcludeBooks : [];
-    return new Set(arr.filter(x => typeof x === 'string' && x));
-}
-function hasWiExcluded(bookName, excluded = getWiExcludeSet()) {
-    const name = String(bookName || '').trim();
-    return !!name && [...excluded].some(saved => equalsIgnoreCaseAndAccents(saved, name));
-}
-
-function setWiExcluded(bookName, excluded) {
-    const name = String(bookName || '').trim();
-    if (!name) return;
-    const s = getSettings();
-    const set = new Set(Array.isArray(s.wiExcludeBooks) ? s.wiExcludeBooks : []);
-    for (const saved of set) if (equalsIgnoreCaseAndAccents(saved, name)) set.delete(saved);
-    if (excluded) set.add(name);
-    s.wiExcludeBooks = [...set];
-    saveSettingsDebounced();
 }
 
 // 当前聊天共享的历/点日期锚（{month, day}），可含人工校准；pending/unresolved 不是有效锚。
@@ -6309,260 +5220,19 @@ function setAdultMode(charKey, value) {
     saveSettingsDebounced();
 }
 
-// Resolve the list of world-book names to load for the current character.
-// Prefers TavernHelper's getCharLorebooks (works uniformly across vanilla ST
-// and Luker), falls back to reading character.data directly.
-function getLinkedWorldNames(ctx) {
-    const names = new Set();
-    // 1. TavernHelper — most reliable across ST forks
-    try {
-        const th = globalThis?.TavernHelper;
-        if (th && typeof th.getCharLorebooks === 'function') {
-            const books = th.getCharLorebooks();   // { primary, additional }
-            if (books?.primary) names.add(String(books.primary).trim());
-            if (Array.isArray(books?.additional)) {
-                for (const n of books.additional) if (n) names.add(String(n).trim());
-            }
-            if (names.size) return [...names].filter(Boolean);
-        }
-    } catch {}
-    // 2. Vanilla/Luker fallback — read character.data directly
-    const char = ctx.characters?.[ctx.characterId] ?? {};
-    const primary = String(char.data?.extensions?.world || '').trim();
-    if (primary) names.add(primary);
-    try {
-        const fileName = getCharaFilename(ctx.characterId);
-        const extra = worldInfoCore.world_info?.charLore?.find(item => item?.name === fileName)?.extraBooks;
-        if (Array.isArray(extra)) for (const name of extra) if (name) names.add(String(name).trim());
-    } catch {}
-    // Some cards only have the embedded name without linking
-    const embeddedName = String(char.data?.character_book?.name || '').trim();
-    if (embeddedName && !primary) names.add(embeddedName);
-    return [...names].filter(Boolean);
-}
-
-// Global world-info names enabled in ST's right-panel WI selector.
-// Three-layer resolution — first hit wins:
-//   1. TavernHelper.getLorebookSettings().selected_global_lorebooks (universal)
-//   2. Luker-only: ctx.chatWorldInfo.globalSelection
-//   3. Vanilla ST: globalThis.world_info.globalSelect
-// Empty on any failure — plugin still works with just character books.
-function getGlobalWorldNames(ctx) {
-    // 1. TavernHelper
-    try {
-        const th = globalThis?.TavernHelper;
-        if (th && typeof th.getLorebookSettings === 'function') {
-            const s = th.getLorebookSettings();
-            if (Array.isArray(s?.selected_global_lorebooks)) {
-                return s.selected_global_lorebooks.filter(Boolean);
-            }
-        }
-    } catch {}
-    // 2. Luker wrapper on getContext
-    try {
-        const luker = ctx?.chatWorldInfo?.globalSelection;
-        if (Array.isArray(luker)) return luker.filter(Boolean);
-    } catch {}
-    // 3. Vanilla ST official live export, with legacy global fallback
-    try {
-        if (Array.isArray(worldInfoCore.selected_world_info)) return worldInfoCore.selected_world_info.filter(Boolean);
-        const vanilla = globalThis?.world_info?.globalSelect;
-        if (Array.isArray(vanilla)) return vanilla.filter(Boolean);
-    } catch {}
-    return [];
-}
-
-function getChatWorldNames(ctx) {
-    const raw = ctx?.chatMetadata?.world_info;
-    const list = Array.isArray(raw) ? raw : [raw];
-    return [...new Set(list.map(name => String(name || '').trim()).filter(Boolean))];
-}
-
-// Returns live world-info entries for the current character. Uses ctx.loadWorldInfo
-// (the live editable copy), NOT ctx.characters[].data.character_book (stale snapshot).
-// Fall back to character_book when no linked entry was loaded; read failures are returned separately.
-// Each item: { key, uid, label, preview, content, source, embedded, scope, hostEnabled }
-//   scope = 'char'/'chat'/'persona'/'global' → 角色卡、当前聊天、用户 persona 或全局世界书来源
-async function getCharBookEntries(ctx, { includeExcluded = false } = {}) {
-    const items = [];
-    const seen = new Set();
-    const loadFailures = [];
-    const recordLoadFailure = (name, scope, error) => loadFailures.push({ name, scope, error });
-
-    // 1. Primary linked world book(s) via loadWorldInfo — live state
-    const worldNames = getLinkedWorldNames(ctx);
-    for (const name of worldNames) {
-        try {
-            const data = await ctx.loadWorldInfo(name);
-            if (!data || !data.entries || typeof data.entries !== 'object') { recordLoadFailure(name, 'char', new Error('世界书返回结构异常')); continue; }
-            for (const [uid, entry] of Object.entries(data.entries)) {
-                const label = entry.comment
-                    || (Array.isArray(entry.key) ? entry.key.join(', ') : entry.key)
-                    || `条目 ${uid}`;
-                const preview = String(entry.content || '')
-                    .replace(/\s+/g, ' ')
-                    .slice(0, 120);
-                const key = `${name}::${uid}`;
-                if (seen.has(key)) continue;
-                seen.add(key);
-                items.push({
-                    key, uid,
-                    label,
-                    title: typeof entry.comment === 'string' ? entry.comment : '',
-                    activationEntry: entry,
-                    preview,
-                    content: entry.content || '',
-                    source : name,
-                    embedded: false,
-                    scope  : 'char',
-                    hostEnabled: entry?.disable !== true,
-                });
-            }
-        } catch (error) { recordLoadFailure(name, 'char', error); }
-    }
-
-    // 2. Fallback: character_book embedded in the card (only if no external world worked)
-    if (items.length === 0) {
-        const char = ctx.characters?.[ctx.characterId] ?? {};
-        const charBook = char.data?.character_book;
-        if (charBook?.entries?.length) {
-            const bookName = charBook.name || '角色内置世界书';
-            for (const e of charBook.entries) {
-                const uid = String(e.uid ?? e.id ?? '');
-                const label = e.comment
-                    || (Array.isArray(e.key) ? e.key.join(', ') : e.key)
-                    || `条目 ${uid}`;
-                const preview = String(e.content || '')
-                    .replace(/\s+/g, ' ')
-                    .slice(0, 120);
-                const key = `${bookName}::${uid}`;
-                if (seen.has(key)) continue;
-                seen.add(key);
-                items.push({
-                    key, uid,
-                    label,
-                    title: typeof e.comment === 'string' ? e.comment : '',
-                    activationEntry: e,
-                    preview,
-                    content: e.content || '',
-                    source : bookName,
-                    embedded: true,
-                    scope  : 'char',
-                    // V2 card spec uses enabled; tolerate historical disabled-shaped cards too.
-                    hostEnabled: typeof e.enabled === 'boolean' ? e.enabled : e.disabled !== true,
-                });
-            }
-        }
-    }
-
-    // 3. Chat Lore：只绑定当前聊天的书，换聊天不跟随。
-    for (const name of getChatWorldNames(ctx)) {
-        try {
-            const data = await ctx.loadWorldInfo(name);
-            if (!data || !data.entries || typeof data.entries !== 'object') { recordLoadFailure(name, 'chat', new Error('世界书返回结构异常')); continue; }
-            for (const [uid, entry] of Object.entries(data.entries)) {
-                const label = entry.comment || (Array.isArray(entry.key) ? entry.key.join(', ') : entry.key) || `条目 ${uid}`;
-                const key = `${name}::${uid}`;
-                if (seen.has(key)) continue;
-                seen.add(key);
-                items.push({ key, uid, label, title: typeof entry.comment === 'string' ? entry.comment : '', activationEntry: entry, preview: String(entry.content || '').replace(/\s+/g, ' ').slice(0, 120), content: entry.content || '', source: name, embedded: false, scope: 'chat', hostEnabled: entry?.disable !== true });
-            }
-        } catch (error) { recordLoadFailure(name, 'chat', error); }
-    }
-
-    // 4. Global world-info (enabled via ST's WI panel — top-right世界书面板中间"启用"列表)
-    const globalNames = getGlobalWorldNames(ctx);
-    for (const name of globalNames) {
-        if (worldNames.includes(name)) continue;   // skip if same book is already linked to char
-        try {
-            const data = await ctx.loadWorldInfo(name);
-            if (!data || !data.entries || typeof data.entries !== 'object') { recordLoadFailure(name, 'global', new Error('世界书返回结构异常')); continue; }
-            for (const [uid, entry] of Object.entries(data.entries)) {
-                const label = entry.comment
-                    || (Array.isArray(entry.key) ? entry.key.join(', ') : entry.key)
-                    || `条目 ${uid}`;
-                const preview = String(entry.content || '')
-                    .replace(/\s+/g, ' ')
-                    .slice(0, 120);
-                const key = `${name}::${uid}`;
-                if (seen.has(key)) continue;
-                seen.add(key);
-                items.push({
-                    key, uid,
-                    label,
-                    title: typeof entry.comment === 'string' ? entry.comment : '',
-                    activationEntry: entry,
-                    preview,
-                    content: entry.content || '',
-                    source : name,
-                    embedded: false,
-                    scope  : 'global',
-                    hostEnabled: entry?.disable !== true,
-                });
-            }
-        } catch (error) { recordLoadFailure(name, 'global', error); }
-    }
-
-    // 5. 用户/persona 世界书：ST「人物设定」页给当前 persona 链接的世界书（power_user.persona_description_lorebook）。
-    //    与角色卡书同源读法（loadWorldInfo 取活状态），scope='persona' 供设置面板单列一栏、可逐条开关。
-    //    已作为角色卡书 / 全局书收录过的同名书跳过，避免重复。
-    const personaBook = String(ctx.powerUserSettings?.persona_description_lorebook || '').trim();
-    if (personaBook && !worldNames.includes(personaBook) && !globalNames.includes(personaBook)) {
-        try {
-            const data = await ctx.loadWorldInfo(personaBook);
-            if (!data || !data.entries || typeof data.entries !== 'object') {
-                recordLoadFailure(personaBook, 'persona', new Error('世界书返回结构异常'));
-            } else {
-                for (const [uid, entry] of Object.entries(data.entries)) {
-                    const label = entry.comment
-                        || (Array.isArray(entry.key) ? entry.key.join(', ') : entry.key)
-                        || `条目 ${uid}`;
-                    const preview = String(entry.content || '').replace(/\s+/g, ' ').slice(0, 120);
-                    const key = `${personaBook}::${uid}`;
-                    if (seen.has(key)) continue;
-                    seen.add(key);
-                    items.push({
-                        key, uid, label, preview,
-                        title: typeof entry.comment === 'string' ? entry.comment : '',
-                        activationEntry: entry,
-                        content: entry.content || '',
-                        source : personaBook,
-                        embedded: false,
-                        scope  : 'persona',
-                        hostEnabled: entry?.disable !== true,
-                    });
-                }
-            }
-        } catch (error) { recordLoadFailure(personaBook, 'persona', error); }
-    }
-
-    // 全局排除：被拉黑的书名一律剔除，优先级高于其他收录途径。放在最末统一
-    // 过滤，故设置里「按角色卡挑选」列表也看不到这些书（buildWorldInfoContext 与 renderWiList 共用本函数）。
-    const excluded = getWiExcludeSet();
-    Object.defineProperty(items, 'loadFailures', { value: Object.freeze(loadFailures), enumerable: false });
-    if (!includeExcluded && excluded.size) {
-        const visible = items.filter(e => !hasWiExcluded(e.source, excluded));
-        Object.defineProperty(visible, 'loadFailures', { value: items.loadFailures, enumerable: false });
-        return visible;
-    }
-    return items;
-}
-
 // 近期聊天上下文补足延后一组的 L0/L1 记忆与当前用户输入之间的空窗；聊天为空时返回 ''。
 function buildRecentChatEntries(ctx, floorCount = 6, perMessageChars = 2500) {
     const chat = ctx?.chat;
     if (!Array.isArray(chat) || !chat.length || !(Number(floorCount) > 0)) return [];
     const charName = ctx.name2 || '角色';
-    const s = getSettings();
     const stripOpts = getWrapperSettings();
     const rows = [];
-    for (const { message: m, mesId } of selectVisibleChatHistory(chat, floorCount, {
-        mapMessage: (message, id) => ({ message, mesId: id }),
+    for (const { message: m, mesId, cleaned } of selectVisibleChatHistory(chat, floorCount, {
+        mapMessage: (message, mesId) => {
+            const cleaned = memory.stripTags(String(message.mes || ''), stripOpts).trim();
+            return cleaned ? { message, mesId, cleaned } : null;
+        },
     })) {
-        const raw = String(m.mes || '');
-        if (!raw.trim()) continue;
-        const cleaned = memory.stripTags(raw, stripOpts).trim();
-        if (!cleaned) continue;
         const speaker = m.name || charName;
         const capped = cleaned.length > perMessageChars
             ? cleaned.slice(0, perMessageChars) + '…'
@@ -6576,634 +5246,19 @@ function getRecentVisibleFloorIds(ctx, floorCount = 6) {
     return buildRecentChatEntries(ctx, floorCount, Infinity).map(entry => entry.mesId);
 }
 
-async function buildRecentChatContext(ctx, floorCount = 6, perMessageChars = 2500) {
-    const rows = buildRecentChatEntries(ctx, floorCount, perMessageChars).map(entry => entry.text);
-    if (!rows.length) return '';
-    return `【最近对话】以下是主聊天中最近几层对话原文，供理解当前剧情走向。\n\n${rows.join('\n\n')}`;
+async function buildRecentChatContext(ctx, floorCount = 6, perMessageChars = 2500, { withFloorNumbers = false } = {}) {
+    const entries = buildRecentChatEntries(ctx, floorCount, perMessageChars);
+    if (!entries.length) return '';
+    const intro = withFloorNumbers
+        ? '主聊天原文按时间从早到晚排列。回答出处时，直接引用对应的主聊天楼号。'
+        : '以下是主聊天中最近几层对话原文，供理解当前剧情走向。';
+    const rows = entries.map(({ mesId, text }) => withFloorNumbers ? `第${mesId}楼${text}` : text);
+    return `【最近对话】${intro}\n\n${rows.join('\n\n')}`;
 }
 
-function worldInfoMaxContext(ctx) {
-    try {
-        const value = Number(typeof scriptCore.getMaxPromptTokens === 'function' ? scriptCore.getMaxPromptTokens() : NaN);
-        if (Number.isFinite(value) && value > 0) return value;
-    } catch {}
-    const fallback = Number(ctx?.maxContext);
-    return Number.isFinite(fallback) && fallback > 0 ? fallback : undefined;
-}
-
-function worldInfoGlobalScanData(ctx) {
-    let fields = null;
-    try {
-        if (typeof ctx?.getCharacterCardFields === 'function') fields = ctx.getCharacterCardFields() || null;
-    } catch {}
-    const character = ctx?.characters?.[ctx?.characterId] || {};
-    const data = character?.data || {};
-    const cardValue = (field, ...fallbacks) => {
-        const value = fields?.[field];
-        if (value !== undefined && value !== null) return String(value);
-        for (const fallback of fallbacks) if (typeof fallback === 'string') return fallback;
-        return '';
-    };
-    const persona = ctx?.powerUserSettings?.persona_description;
-    return {
-        personaDescription: cardValue('persona', persona),
-        characterDescription: cardValue('description', character.description, data.description),
-        characterPersonality: cardValue('personality', character.personality, data.personality),
-        characterDepthPrompt: typeof fields?.charDepthPrompt === 'string'
-            ? fields.charDepthPrompt
-            : cardValue('charDepthPrompt', character.extensions?.depth_prompt?.prompt, data.extensions?.depth_prompt?.prompt),
-        scenario: cardValue('scenario', character.scenario, data.scenario),
-        creatorNotes: cardValue('creatorNotes', character.creator_notes, data.creator_notes),
-        trigger: 'quiet',
-    };
-}
-
-function worldInfoCandidateKey(world, uid) {
-    const book = String(world ?? '').trim();
-    const id = String(uid ?? '').trim();
-    return book && id ? `${book}::${id}` : '';
-}
-
-function worldInfoActivationEntries(result, mode) {
-    if (!result || typeof result !== 'object') return null;
-    const entries = mode === 'luker' ? result.activatedEntries : result.allActivatedEntries;
-    if (mode === 'luker') {
-        if (!Array.isArray(entries)) return null;
-        return entries.filter(entry => entry && typeof entry === 'object' && worldInfoCandidateKey(entry.world, entry.uid));
-    }
-    if (!(entries instanceof Set)) return null;
-    return [...entries].filter(entry => entry && typeof entry === 'object' && worldInfoCandidateKey(entry.world, entry.uid));
-}
-
-const WORLD_INFO_SCAN_BUDGET = 60000;
-let lastWorldInfoFailureNoticeKey = '';
-
-function estimateWorldInfoTokens(text) {
-    const value = String(text || '');
-    let bytes = 0;
-    if (typeof TextEncoder === 'function') bytes = new TextEncoder().encode(value).length;
-    else for (let i = 0; i < value.length; i++) {
-        const code = value.charCodeAt(i);
-        if (code <= 0x7f) bytes++;
-        else if (code <= 0x7ff) bytes += 2;
-        else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length && value.charCodeAt(i + 1) >= 0xdc00 && value.charCodeAt(i + 1) <= 0xdfff) { bytes += 4; i++; }
-        else bytes += 3;
-    }
-    return { tokens: bytes, exact: false };
-}
-
-async function countWorldInfoTokens(text) {
-    const value = String(text || '');
-    try {
-        const counter = getContext()?.getTokenCountAsync;
-        if (typeof counter === 'function') {
-            const total = Number(await counter.call(getContext(), value));
-            if (Number.isFinite(total) && total >= 0) return { tokens: total, exact: true };
-        }
-    } catch {}
-    return estimateWorldInfoTokens(value);
-}
-
-function notifyWorldInfoActivationFailure(ctx) {
-    const key = `${String(ctx?.chatId || ctx?.chatMetadata?.chat_id_hash || 'default')}:${Math.floor(Date.now() / 2000)}`;
-    if (lastWorldInfoFailureNoticeKey === key) return;
-    lastWorldInfoFailureNoticeKey = key;
-    try { showToast('世界书激活失败，本次未注入世界书', null, true); } catch {}
-}
-
-async function resolveWorldInfoActivation(ctx, coreChat, { independentTrigger = false, scanBudgetTokens = WORLD_INFO_SCAN_BUDGET } = {}) {
-    const actualMaxContext = worldInfoMaxContext(ctx);
-    const scanPercent = Number(worldInfoCore.world_info_budget);
-    const scanTarget = Number.isFinite(scanPercent) && scanPercent > 0
-        ? Math.ceil((scanBudgetTokens + 2) * 100 / scanPercent) + 2
-        : Math.max(scanBudgetTokens, WORLD_INFO_SCAN_BUDGET) * 4;
-    const maxContext = independentTrigger ? Math.max(actualMaxContext || 0, scanTarget) : actualMaxContext;
-    const includeNames = worldInfoCore.world_info_include_names !== false;
-    const globalScanData = independentTrigger ? { trigger: 'quiet' } : worldInfoGlobalScanData(ctx);
-    const simulate = ctx?.simulateWorldInfoActivation;
-    let lukerFailed = false;
-    if (typeof simulate === 'function') {
-        try {
-            const result = await simulate.call(ctx, {
-                coreChat,
-                dryRun: true,
-                type: 'quiet',
-                ...(maxContext ? { maxContext } : {}),
-                includeNames,
-                globalScanData,
-            });
-            const entries = worldInfoActivationEntries(result, 'luker');
-            if (!entries) throw new Error('invalid Luker world-info activation result');
-            return { supported: true, keys: new Set(entries.map(entry => worldInfoCandidateKey(entry?.world, entry?.uid)).filter(Boolean)) };
-        } catch (error) {
-            console.warn('[构画] Luker 世界书激活失败，回退兼容模式', safeDiagnosticLog('world-info', 'activation', error));
-            lukerFailed = true;
-        }
-    }
-    const check = worldInfoCore.checkWorldInfo;
-    if (typeof check === 'function') {
-        try {
-            const chatForWI = coreChat.map(message => {
-                const text = String(message.mes ?? message.content ?? '').trim();
-                if (!includeNames) return text;
-                return `${String(message.name || '').trim()}: ${text}`;
-            }).filter(Boolean).reverse();
-            const result = await check(chatForWI, maxContext, true, globalScanData);
-            const entries = worldInfoActivationEntries(result, 'native');
-            if (!entries) throw new Error('invalid native world-info activation result');
-            return { supported: true, keys: new Set(entries.map(entry => worldInfoCandidateKey(entry?.world, entry?.uid)).filter(Boolean)) };
-        } catch (error) {
-            console.warn('[构画] 原生世界书激活失败，回退兼容模式', safeDiagnosticLog('world-info', 'activation', error));
-        }
-    }
-    return { supported: false, failed: true, keys: new Set(), lukerFailed };
-}
-
-const WORLD_INFO_PERSON_CATEGORIES = /^(?:人物|人物索引|人物主卡|角色|角色索引|character|characters|char)$/iu;
-const WORLD_INFO_PERSON_LIST_QUERY = /(?:(?:几个|多少|有哪些|所有|全部|各个).{0,8}(?:人物|角色|char|character)|(?:人物|角色|char|character).{0,8}(?:介绍|资料|有哪些|几个|多少))/iu;
-const WORLD_INFO_GROUP_REFERENCE = /(?:他们|她们|它们|这(?:[一二两三四五六七八九十\d]+)(?:个|位|人)(?!点|天|日|日期|时间|周|月|年|事项|事件)|这(?:几|些)(?:个|位)?(?:人|人物|角色|char|character)|每个(?:人物|角色|char|character)|各个(?:人物|角色|char|character)|全部(?:人物|角色|char|character)|所有(?:人物|角色|char|character))/iu;
-const WORLD_INFO_ALL_ROLES = /(?:(?:每个|各个|全部|所有|全体)(?:人物|角色|char|character)|(?:人物|角色|char|character)(?:全部|所有|全体))/iu;
-const WORLD_INFO_ROSTER_QUERY = /(?:(?:几个|多少|有哪些|都有哪些|一共.{0,6})(?:人物|角色|char|character)|(?:人物|角色|char|character).{0,8}(?:有哪些|几个|多少|总数))/iu;
-const WORLD_INFO_SPIRIT_TOPIC = /(?:精神体|精神结构|守护灵|魂兽)/u;
-const WORLD_INFO_GROUP_INFO_TOPIC = /(?:精神体|精神结构|守护灵|魂兽|性格|介绍|背景|人设|人物资料|角色资料|是谁|经历|特点|喜好|详细说说|外貌|能力|职业|身份)/u;
-
-function worldInfoPersonSubject(title) {
-    for (const [, category, rawSubject] of String(title || '').matchAll(/<([^|<>]+)\|([^<>]+)>/gu)) {
-        if (WORLD_INFO_PERSON_CATEGORIES.test(category.trim())) return rawSubject.trim();
-    }
-    return '';
-}
-
-function worldInfoCountFromPhrase(text) {
-    const match = String(text || '').match(/(?<!第)([0-9０-９一二两三四五六七八九十]+)\s*(?:个|位|人|名)/u);
-    if (!match) return null;
-    const value = match[1].replace(/[０-９]/gu, digit => String.fromCharCode(digit.charCodeAt(0) - 0xfee0));
-    if (/^\d+$/u.test(value)) return Number(value);
-    const digits = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
-    if (value === '十') return 10;
-    if (value.startsWith('十')) return 10 + (digits[value.slice(1)] || 0);
-    if (value.endsWith('十')) return (digits[value[0]] || 0) * 10;
-    if (value.includes('十')) {
-        const [tens, ones] = value.split('十');
-        return (digits[tens] || 1) * 10 + (digits[ones] || 0);
-    }
-    return digits[value] ?? null;
-}
-
-// 回指 roster 只由当前可用的人物主卡／索引标题给出；先前 assistant 正文不可信，也不进入宿主扫描。
-function resolveWorldInfoGroupReference(query, priorHistory, selectedEntries) {
-    const text = String(query || '').trim();
-    const isAllRoles = WORLD_INFO_ALL_ROLES.test(text);
-    const isGroupReference = WORLD_INFO_GROUP_REFERENCE.test(text);
-    if (!isAllRoles && !isGroupReference) return { recognized: false };
-    // 只有本轮明确询问人物资料时才接管回指；“他们呢”和日程／点／日期问句留给原问题路径。
-    if (!WORLD_INFO_GROUP_INFO_TOPIC.test(text)) return { recognized: false };
-
-    const names = [...new Set(selectedEntries.map(entry => worldInfoPersonSubject(entry.title)).filter(Boolean))];
-    if (!names.length) return { recognized: true, names: [] };
-    const checkCount = phrase => {
-        const count = worldInfoCountFromPhrase(phrase);
-        return count === null || count === names.length;
-    };
-    if (isAllRoles) return { recognized: true, names: checkCount(text) ? names : [] };
-
-    const currentCount = worldInfoCountFromPhrase(text);
-    if (currentCount !== null) return { recognized: true, names: currentCount === names.length ? names : [] };
-
-    const recentUserTurns = (Array.isArray(priorHistory) ? priorHistory : [])
-        .filter(item => item?.role === 'user' && String(item.content || '').trim())
-        .slice(-5);
-    let anchored = false;
-    for (let index = recentUserTurns.length - 1; index >= 0; index--) {
-        const previous = String(recentUserTurns[index].content || '').trim();
-        if (WORLD_INFO_ROSTER_QUERY.test(previous)) {
-            anchored = true;
-            break;
-        }
-        if (WORLD_INFO_GROUP_REFERENCE.test(previous) && WORLD_INFO_GROUP_INFO_TOPIC.test(previous)) {
-            const count = worldInfoCountFromPhrase(previous);
-            if (count !== null && count !== names.length) return { recognized: true, names: [] };
-            if (count !== null) anchored = true;
-            if (anchored) break;
-            continue;
-        }
-        break;
-    }
-    return { recognized: true, names: anchored ? names : [] };
-}
-
-function worldInfoReferenceTriggerText(query, names, entries) {
-    const topics = [...new Set([...String(query || '').matchAll(new RegExp(WORLD_INFO_GROUP_INFO_TOPIC.source, 'gu'))].map(([topic]) => topic))];
-    const spiritCategories = WORLD_INFO_SPIRIT_TOPIC.test(query)
-        ? [...new Set(entries.flatMap(entry => {
-            const title = String(entry.title || '');
-            const matches = [...title.matchAll(/<([^|<>]+)\|([^<>]+)>/gu)];
-            return matches.filter(([, , subject]) => names.includes(subject.trim()))
-                .map(([, category]) => category.trim())
-                .filter(category => /(?:精神|守护灵|魂兽)/u.test(category));
-        }))]
-        : [];
-    // 旧世界书主 key 是无空格的“姓名+主题”；保留原问题用于语义标题补充，并并列提供连续 keyword phrase。
-    return names.map(name => [name, query, ...spiritCategories, ...topics.map(topic => `${name}${topic}`)].join(' ')).join('\n');
-}
-
-function worldInfoTitleMatches(entry, query) {
-    const title = String(entry?.title || '').trim();
-    const text = String(query || '').trim();
-    if (!title || !text) return false;
-    const structured = [...title.matchAll(/<([^|<>]+)\|([^<>]+)>/gu)];
-    for (const [, rawCategory, rawSubject] of structured) {
-        const category = rawCategory.trim();
-        const subject = rawSubject.trim();
-        if (WORLD_INFO_PERSON_CATEGORIES.test(category)) {
-            if (subject.length > 1 && text.includes(subject)) return true;
-            if (WORLD_INFO_PERSON_CATEGORIES.test(category) && WORLD_INFO_PERSON_LIST_QUERY.test(text)) return true;
-            continue;
-        }
-        // Structured titles require both their category and subject in the actual request;
-        // a shared character name alone must not pull relation, location, or adult entries.
-        if (category.length > 1 && subject.length > 1 && text.includes(category) && text.includes(subject)) return true;
-    }
-    const plainTitle = title.replace(/<([^|<>]+)\|([^<>]+)>/gu, '$1 $2').replace(/[<>]/gu, '').replace(/[|｜]/gu, ' ').replace(/\s+/gu, ' ').trim();
-    return plainTitle.length > 2 && text.includes(plainTitle);
-}
-
-function worldInfoPersonTitleMatches(entry, text) {
-    const source = String(text || '');
-    if (!source) return false;
-    return [...String(entry?.title || '').matchAll(/<([^|<>]+)\|([^<>]+)>/gu)]
-        .some(([, rawCategory, rawSubject]) => WORLD_INFO_PERSON_CATEGORIES.test(rawCategory.trim())
-            && rawSubject.trim().length > 1 && source.includes(rawSubject.trim()));
-}
-
-function worldInfoKeyMatchesText(text, rawKey, entry, ctx) {
-    const key = String(typeof ctx?.substituteParams === 'function' ? ctx.substituteParams(rawKey) : rawKey || '').trim();
-    if (!key) return false;
-    const regex = worldInfoCore.parseRegexFromString?.(key);
-    if (regex) {
-        regex.lastIndex = 0;
-        return regex.test(text);
-    }
-    const caseSensitive = entry.caseSensitive ?? worldInfoCore.world_info_case_sensitive;
-    const haystack = caseSensitive ? String(text) : String(text).toLowerCase();
-    const needle = caseSensitive ? key : key.toLowerCase();
-    if (!(entry.matchWholeWords ?? worldInfoCore.world_info_match_whole_words)) return haystack.includes(needle);
-    if (needle.split(/\s+/u).length > 1) return haystack.includes(needle);
-    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-    return new RegExp(`(?:^|\\W)(${escaped})(?:$|\\W)`).test(haystack);
-}
-
-function worldInfoTitleSupplementAllows(entry, triggerText, ctx) {
-    const raw = entry?.activationEntry || {};
-    if (raw.disable === true || (Array.isArray(raw.triggers) && raw.triggers.length && !raw.triggers.includes('quiet'))) return false;
-    if (!worldInfoCharacterFilterAllows(raw.characterFilter)) return false;
-    // These outcomes depend on host chat/timed-effect state; a title-only path has no safe read-only equivalent.
-    if (raw.decorators?.includes?.('@@dont_activate') || raw.decorators?.includes?.('@@activate') || raw.constant || raw.group || raw.delay || raw.delayUntilRecursion || raw.cooldown || raw.sticky) return false;
-    // A simple person card may be absent from the host dry-run because its scan budget
-    // was consumed earlier; the title fallback still honors every readable author gate.
-    const secondary = raw.selective === true && Array.isArray(raw.keysecondary) ? raw.keysecondary.filter(value => String(value || '').trim()) : [];
-    if (secondary.length) {
-        const matched = secondary.map(key => worldInfoKeyMatchesText(triggerText, key, raw, ctx));
-        const logic = raw.selectiveLogic ?? worldInfoCore.world_info_logic?.AND_ANY ?? 0;
-        const rules = worldInfoCore.world_info_logic || { AND_ANY: 0, NOT_ALL: 1, NOT_ANY: 2, AND_ALL: 3 };
-        const pass = logic === rules.AND_ANY ? matched.some(Boolean)
-            : logic === rules.NOT_ALL ? matched.some(value => !value)
-                : logic === rules.NOT_ANY ? !matched.some(Boolean)
-                    : logic === rules.AND_ALL ? matched.every(Boolean) : false;
-        if (!pass) return false;
-    }
-    // 低概率是否命中只由宿主本轮 dry-run 决定；标题补充不可再掷一次概率。
-    if (raw.useProbability && Number(raw.probability) !== 100) return false;
-    return true;
-}
-
-function worldInfoCharacterFilterAllows(filter) {
-    const names = filter?.names;
-    if (Array.isArray(names) && names.length) {
-        const includesName = names.includes(getCharaFilename());
-        if (filter.isExclude ? includesName : !includesName) return false;
-    }
-    // Tag filters need host tag-map state for a read-only applicability check.
-    return !Array.isArray(filter?.tags) || !filter.tags.length;
-}
-
-const WORLD_INFO_DISCUSSION_LIMIT = 12;
-const WORLD_INFO_TOPIC_CHANGE = /换(?:个|一个|下)?话题|聊(?:点|些)?别的|(?:先)?不谈(?:这个|刚才|上一|前面)|change the (?:subject|topic)/iu;
-const WORLD_INFO_REFERENCE_QUESTION = /^(?:[那这](?:个|条|段)?|(?:你)?刚才(?:说的|那[段条个])?)\s*(?:又?是?(?:什么意思|怎么回事|怎么说|什么依据)|为什么|的?依据|的?出处|从哪[里儿]看)/u;
-const WORLD_INFO_DISCUSSION_FILLER = new Set('不是 奇怪 永远 一个 另一 个人 接受 一直 如果 要是 什么时候 究竟 才能 怎么 什么 为什么 怎么回事 可以 多少 哪些 比较 有点 之后 还会 不会 世界书 设定 事情 故事 人物 刚才 觉得 这里 那里 真的 介绍 角色'.split(' '));
-const worldInfoDiscussionSegmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('zh', { granularity: 'word' }) : null;
-
-function worldInfoDiscussionIdentity(ctx) {
-    const { hostChatId, characterLocator, personaLocator } = captureQianQianJieHostIdentity(ctx);
-    return hostChatId ? JSON.stringify([hostChatId, characterLocator, personaLocator]) : '';
-}
-
-function worldInfoDiscussionKeywords(entry) {
-    const keys = entry.activationEntry?.key ?? entry.activationEntry?.keys;
-    return (Array.isArray(keys) ? keys : [keys]).map(key => String(key ?? '').trim()).filter(Boolean);
-}
-
-function worldInfoDiscussionEntrySignature(entry) {
-    // A source and UID can be reused. Keep the subject/trigger signature so edits to its body still use current text.
-    return pointRawToken(JSON.stringify([entry.title, worldInfoDiscussionKeywords(entry).sort()]));
-}
-
-function worldInfoHasActivationDecorator(entry) {
-    const leading = String(entry.content || '').match(/^(?:@@[^\n]*(?:\n|$))+/u)?.[0] || '';
-    return /^@@@?(?:dont_activate|activate)/mu.test(leading);
-}
-
-function worldInfoSpaceEntry(entry) {
-    if (!entry.embedded) return entry;
-    const raw = entry.activationEntry || {};
-    const converted = worldInfoCore.convertCharacterBook?.({ entries: [{ ...raw, id: entry.uid }] })?.entries?.[entry.uid];
-    return converted ? { ...entry, activationEntry: { ...raw, ...converted, characterFilter: raw.characterFilter } } : { ...entry, spaceHostOnly: true };
-}
-
-function worldInfoSpaceSupplementAllows(entry, question, ctx) {
-    return !entry.spaceHostOnly && !worldInfoHasActivationDecorator(entry) && worldInfoTitleSupplementAllows(entry, question, ctx);
-}
-
-function worldInfoDiscussionQuestion(question) {
-    const text = String(question || '').trim().slice(0, 2000);
-    const lower = text.toLowerCase();
-    const words = worldInfoDiscussionSegmenter ? Array.from(worldInfoDiscussionSegmenter.segment(lower), item => item.isWordLike ? item.segment : '') : lower.match(/[\p{L}\p{N}]+/gu) || [];
-    return {
-        text, topicChanged: WORLD_INFO_TOPIC_CHANGE.test(text),
-        reference: WORLD_INFO_REFERENCE_QUESTION.test(text),
-        shortPronoun: text.length <= 16 && /^(?:那[， ]*)?[他她它](?=[\p{L}])/u.test(text),
-        terms: [...new Set(words.filter(word => word.length > 1 && !WORLD_INFO_DISCUSSION_FILLER.has(word)))],
-    };
-}
-
-function selectSpaceDiscussionWorldInfo(ctx, question, turns, identity, selected, included) {
-    if (!identity || !turns.length) return [];
-    const matchesAnchor = (entry, query) => worldInfoTitleMatches(entry, query)
-        || worldInfoDiscussionKeywords(entry).some(key => worldInfoKeyMatchesText(query, key, entry.activationEntry || {}, ctx));
-    const subjectEntries = selected.filter(entry => {
-        if (worldInfoPersonSubject(entry.title)) return true;
-        const subject = /^\p{Script=Han}{2,4}$/u.test(entry.title || '') ? entry.title : '';
-        return subject && worldInfoDiscussionKeywords(entry).some(key => subject.endsWith(key));
-    });
-    const discussionQuestion = text => {
-        const tokens = worldInfoDiscussionQuestion(text);
-        return { ...tokens, namesSubject: subjectEntries.some(entry => matchesAnchor(entry, tokens.text)) };
-    };
-    const discussionTurn = turn => ({ question: discussionQuestion(turn.question), answer: String(turn.answer || '').slice(0, 8000).toLowerCase() });
-    const relevant = (entry, query, previous, uniqueSource) => {
-        if (query.topicChanged || (query.namesSubject && !matchesAnchor(entry, query.text))) return false;
-        if (uniqueSource && (query.reference || (query.shortPronoun && subjectEntries.includes(entry)))) return true;
-        const body = String(entry.content || '').toLowerCase();
-        // Earlier model wording corroborates a topic only after the source has been established separately.
-        return query.terms.some(word => body.includes(word) && (previous.question.terms.includes(word) || previous.answer.includes(word)));
-    };
-    const current = discussionQuestion(question);
-    if (current.topicChanged) return [];
-    const eligible = (entry, query) => worldInfoSpaceSupplementAllows(entry, query, ctx);
-    const previousIndex = turns[0].pending ? 1 : 0;
-    const prior = turns[previousIndex]?.references;
-    const available = selected.filter(entry => entry.content && !included.has(worldInfoCandidateKey(entry.source, entry.uid)) && eligible(entry, current.text));
-    if (prior) {
-        if (prior.identity !== identity || !Array.isArray(prior.entries)) return [];
-        const sources = new Map(prior.entries.slice(0, WORLD_INFO_DISCUSSION_LIMIT).map(ref => [worldInfoCandidateKey(ref?.source, ref?.uid), ref?.signature]));
-        const pending = previousIndex ? discussionTurn(turns[0]) : null;
-        const previous = discussionTurn(turns[previousIndex]);
-        const allowReference = sources.size === 1;
-        return available.filter(entry => sources.get(worldInfoCandidateKey(entry.source, entry.uid)) === worldInfoDiscussionEntrySignature(entry)
-            && relevant(entry, current, pending || previous, allowReference)
-            && (!pending || relevant(entry, pending.question, previous, allowReference)));
-    }
-
-    // 旧版对话只有问答文本。从本窗口最近的用户问句找锚点；此前的答复不参与激活。
-    const chain = [];
-    for (const turn of turns) {
-        if (turn.references) break;
-        const earlier = discussionTurn(turn);
-        const anchors = turn.pending ? [] : available.filter(entry => matchesAnchor(entry, earlier.question.text) && eligible(entry, earlier.question.text));
-        const allowReference = anchors.length === 1;
-        const matches = anchors.filter(entry => relevant(entry, current, chain[0] || earlier, allowReference)
-            && chain.every(({ question }, index) => relevant(entry, question, chain[index + 1] || earlier, allowReference)));
-        if (matches.length) return matches.slice(0, WORLD_INFO_DISCUSSION_LIMIT);
-        if (earlier.question.topicChanged || (!turn.pending && earlier.question.namesSubject)) break;
-        chain.push(earlier);
-    }
-    return [];
-}
-
-async function buildWorldInfoContext(ctx, { triggerText, titleSupplementText = '', triggerMode = 'query', referenceHistory, onGenerationPhase, signal, includeTitleDirectory = false, spaceDiscussion } = {}) {
-    const reportPhase = phase => { try { onGenerationPhase?.(phase); } catch {} };
-    const identity = spaceDiscussion && worldInfoDiscussionIdentity(ctx);
-    const throwIfAborted = () => {
-        if (signal?.aborted || (identity && worldInfoDiscussionIdentity(getContext()) !== identity)) throw new DOMException('The operation was aborted.', 'AbortError');
-    };
-    const resultWithReferences = (text, entries = []) => spaceDiscussion ? { text, references: { identity, entries } } : text;
-    reportPhase('world-info-books');
-    const scanEntries = triggerText !== undefined ? await getCharBookEntries(ctx, { includeExcluded: true }) : null;
-    throwIfAborted();
-    const excluded = getWiExcludeSet();
-    const entries = scanEntries
-        ? scanEntries.filter(entry => !hasWiExcluded(entry.source, excluded))
-        : await getCharBookEntries(ctx);
-    const loadFailures = (scanEntries || entries).loadFailures || [];
-    if (loadFailures.length) {
-        showToast('有世界书未能读取，本次材料可能不完整。请检查世界书状态和读取权限。', null, true);
-        for (const failure of loadFailures) {
-            console.warn('[构画] 世界书读取失败', {
-                book: failure.name,
-                scope: failure.scope,
-                ...safeDiagnosticLog('world-info', 'request', failure.error),
-            });
-        }
-    }
-    throwIfAborted();
-    const selectReadable = list => {
-        const selection = ensureCurrentWiSelection(ctx, list);
-        return list.filter(entry => worldInfoSelectionAllows(selection, entry.key) && entry.hostEnabled !== false);
-    };
-    const initiallySelected = selectReadable(entries);
-    let effectiveTriggerText = triggerText;
-    // 「间」可凭自己的历史快照解析回指；面内只有本轮明确要求全体角色时才能直接列名单。
-    const explicitAllRosterQuery = WORLD_INFO_ALL_ROLES.test(String(triggerText || ''))
-        && WORLD_INFO_GROUP_INFO_TOPIC.test(String(triggerText || ''));
-    if (triggerText !== undefined && triggerMode === 'query' && (Array.isArray(referenceHistory) || explicitAllRosterQuery)) {
-        const reference = resolveWorldInfoGroupReference(triggerText, referenceHistory, initiallySelected);
-        if (reference.recognized && reference.names.length) {
-            // 名单仅用于补充取材；未确认时保留原问句，不凭空扩展人物名单。
-            effectiveTriggerText = worldInfoReferenceTriggerText(triggerText, reference.names, initiallySelected);
-        }
-    }
-    // Opt-in callers provide a private scan snapshot: “间” passes only this question,
-    // while manual outline creation passes only the current visible AI bodies sent as recent model context.
-    // No prior user turns are copied into that scan, and ctx.chat remains untouched.
-    const coreChat = effectiveTriggerText !== undefined
-        ? (String(effectiveTriggerText || '').trim() ? [{ name: '', is_user: true, mes: String(effectiveTriggerText).trim() }] : [])
-        : Array.isArray(ctx?.chat) ? ctx.chat.filter(message => {
-        if (!message || message.is_system) return false;
-        return String(message.mes ?? message.content ?? '').trim().length > 0;
-    }) : [];
-    let scanBudgetTokens = WORLD_INFO_SCAN_BUDGET;
-    if (effectiveTriggerText !== undefined && scanEntries.length) {
-        const content = [String(effectiveTriggerText || ''), ...scanEntries.map(entry => {
-            const raw = String(entry.content || '');
-            return typeof ctx?.substituteParams === 'function' ? ctx.substituteParams(raw) : raw;
-        })].join('\n');
-        scanBudgetTokens = (await countWorldInfoTokens(content)).tokens + scanEntries.length * 2 + 2;
-        throwIfAborted();
-    }
-    reportPhase('world-info-activation');
-    const activation = await resolveWorldInfoActivation(ctx, coreChat, {
-        independentTrigger: effectiveTriggerText !== undefined,
-        scanBudgetTokens,
-    });
-    // The host activation can finish after the caller timed out; suppress stale error UI/logs and all later work.
-    throwIfAborted();
-    const currentExcluded = spaceDiscussion ? getWiExcludeSet() : excluded;
-    const selected = spaceDiscussion
-        ? selectReadable((scanEntries || entries).filter(entry => !hasWiExcluded(entry.source, currentExcluded))).map(worldInfoSpaceEntry)
-        : initiallySelected;
-    const titleRows = includeTitleDirectory ? selected
-        .filter(entry => worldInfoCharacterFilterAllows(entry.activationEntry?.characterFilter))
-        .flatMap(entry => {
-            const title = String(entry.title ?? '').replace(/\s+/gu, ' ').trim();
-            return title ? [`- ${entry.source}｜${title}`] : [];
-        }) : [];
-    const titleDirectory = titleRows.length ? `【当前可读世界书标题目录】\n${titleRows.join('\n')}` : '';
-    if (activation.failed) {
-        notifyWorldInfoActivationFailure(ctx);
-        console.warn('[构画] 世界书激活失败诊断', {
-            ...safeDiagnosticLog('world-info', 'activation', null),
-            candidateCount: entries.length,
-            lukerAvailable: typeof ctx?.simulateWorldInfoActivation === 'function',
-            nativeAvailable: typeof worldInfoCore.checkWorldInfo === 'function',
-        });
-        return resultWithReferences(titleDirectory);
-    }
-    const candidates = selected
-        .filter(e => activation.keys.has(worldInfoCandidateKey(e.source, e.uid))
-            || (effectiveTriggerText !== undefined
-                && (worldInfoTitleMatches(e, effectiveTriggerText) || worldInfoPersonTitleMatches(e, titleSupplementText))
-                && (spaceDiscussion ? worldInfoSpaceSupplementAllows(e, effectiveTriggerText, ctx) : worldInfoTitleSupplementAllows(e, effectiveTriggerText, ctx))))
-        .filter(e => e.content);
-    const carried = spaceDiscussion ? selectSpaceDiscussionWorldInfo(ctx, triggerText, spaceDiscussion, identity, selected,
-        new Set(candidates.map(entry => worldInfoCandidateKey(entry.source, entry.uid)))) : [];
-    const hostBudgetCap = Number(worldInfoCore.world_info_budget_cap);
-    const hostBudgetPercent = Number(worldInfoCore.world_info_budget);
-    const scanPrompts = Object.values(ctx?.extensionPrompts || {}).filter(prompt => prompt?.scan).length;
-    if (effectiveTriggerText !== undefined && ((hostBudgetCap > 0 && hostBudgetCap < scanBudgetTokens) || !Number.isFinite(hostBudgetPercent) || hostBudgetPercent <= 0 || scanPrompts > 0)) {
-        console.warn('[构画] 世界书宿主硬预算可能在构画筛选前省略后续命中项', {
-            hostBudget: hostBudgetCap,
-            hostBudgetPercent,
-            estimatedScanTokens: scanBudgetTokens,
-            scanPromptCount: scanPrompts,
-            activatedCount: activation.keys.size,
-            titleMatchedCount: selected.filter(e => worldInfoTitleMatches(e, effectiveTriggerText)).length,
-            candidateCount: candidates.length,
-            warning: '宿主 API 未返回预算溢出标记；硬上限或外部扫描 prompt 可能导致宿主在构画筛选前省略候选。',
-        });
-    }
-    if (!candidates.length && !carried.length) return resultWithReferences(titleDirectory);
-    const result = `【世界书】\n${[...candidates, ...carried].map(entry => entry.content).join('\n\n')}`;
-    // Final diagnostics are observational only: never wait for the host tokenizer after selection; send chosen entries unchanged.
-    const estimate = estimateWorldInfoTokens(result);
-    console.info('[构画] 世界书注入诊断', {
-        candidateCount: candidates.length + carried.length,
-        activatedCount: activation.keys.size,
-        estimatedTokens: estimate.tokens,
-        exactCount: estimate.exact,
-        warning: '构画不裁剪已命中的世界书；宿主扫描预算仍可能使宿主在构画筛选前省略候选。',
-    });
-    const references = spaceDiscussion ? [...carried, ...candidates]
-        .filter(entry => worldInfoCandidateKey(entry.source, entry.uid) && !entry.activationEntry?.constant)
-        .slice(0, WORLD_INFO_DISCUSSION_LIMIT)
-        .map(entry => ({ source: entry.source, uid: String(entry.uid), signature: worldInfoDiscussionEntrySignature(entry) })) : [];
-    return resultWithReferences(titleDirectory ? `${titleDirectory}\n\n${result}` : result, references);
-}
-
-// Read Anima's summary layer from the chat-bound worldbook. Anima persists each
-// summary slice as <batchId_sliceId>…</batchId_sliceId> inside worldbook entries
-// tagged extra.createdBy==="anima_summary", with extra.history[] carrying the
-// {unique_id,batch_id,slice_id,narrative_time} index (see Anima worldbook_api.js
-// saveSummaryBatchToWorldbook / getLatestRecentSummaries). Chapters/分卷 each get
-// their own entry, so we merge across all of them and stitch slices back in
-// chronological order. Empty content is valid; missing interfaces and failed reads throw.
-// opts.full remains available for the caller, while normal recall ranks slices by
-// the current query and recent chat terms, then restores chronological order for
-// the selected window. This keeps relevant older summaries without truncating to
-// merely the last N entries.
-function getAnimaRecallCount() {
-    const n = parseInt(getSettings().animaRecallCount, 10);
-    return Number.isFinite(n) ? Math.max(1, Math.min(50, n)) : 20;
-}
-function animaTextTokens(text) {
-    const source = String(text || '').toLowerCase().replace(/\s+/g, ' ');
-    const tokens = new Set();
-    for (const run of source.match(/[\u3400-\u9fff]{2,}/g) || []) {
-        if (run.length <= 8) tokens.add(run);
-        for (let i = 0; i < run.length - 1; i++) tokens.add(run.slice(i, i + 2));
-    }
-    for (const word of source.match(/[a-z0-9_]{2,}/g) || []) tokens.add(word);
-    return tokens;
-}
-function buildAnimaRecallQuery(explicitQuery = '') {
-    const ctx = getContext();
-    const recent = selectVisibleChatHistory(ctx?.chat, 6);
-    const s = getSettings();
-    const tail = recent.map(m => memory.stripTags(String(m?.mes || ''), getWrapperSettings()).slice(-700)).join('\n');
-    return `${explicitQuery}\n${tail}`.slice(-6000);
-}
-function selectAnimaSlices(slices, query, limit) {
-    const q = animaTextTokens(query);
-    return slices.map(item => {
-        const hay = animaTextTokens(`${item.tags}\n${item.text}`);
-        let score = 0;
-        for (const token of q) if (hay.has(token)) score += token.length >= 4 ? 2 : 1;
-        return { ...item, score, rankTime: Date.parse(item.time) || 0 };
-    }).sort((a, b) => b.score - a.score || b.batch - a.batch || b.slice - a.slice || b.rankTime - a.rankTime)
-        .slice(0, limit).sort((a, b) => a.batch - b.batch || a.slice - b.slice || a.rankTime - b.rankTime);
-}
-
-async function getAnimaMemText(opts = {}) {
-    const th = globalThis.TavernHelper;
-    if (!th || typeof th.getChatWorldbookName !== 'function' || typeof th.getWorldbook !== 'function') {
-        throw new Error('Anima 记忆接口未就绪');
-    }
-    let wbName = null;
-    wbName = await th.getChatWorldbookName('current');
-    if (!wbName) throw Object.assign(new Error('Anima 当前聊天未绑定世界书'), { code: 'memory-source-unavailable' });
-    let entries = null;
-    entries = await th.getWorldbook(wbName);
-    if (!Array.isArray(entries)) {
-        throw new Error('Anima 世界书读取失败');
-    }
-
-    const all = [];
-    for (const entry of entries) {
-        const ex = entry?.extra;
-        if (ex?.createdBy !== 'anima_summary' || !Array.isArray(ex.history)) continue;
-        const content = String(entry.content || '');
-        for (const h of ex.history) {
-            const uid = h.unique_id !== undefined ? h.unique_id : h.index;
-            if (uid === undefined || uid === null) continue;
-            const sliceTag = String(uid).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const sliceMatch = content.match(new RegExp(`<${sliceTag}>([\\s\\S]*?)<\\/${sliceTag}>`));
-            const sliceText = sliceMatch?.[1]?.trim();
-            if (!sliceText) continue;
-            all.push({
-                unique_id     : String(uid),
-                text          : sliceText,
-                tags          : Array.isArray(h.tags) ? h.tags.join(' ') : String(h.tags || ''),
-                batch_id      : Number(h.batch_id !== undefined ? h.batch_id : h.index) || 0,
-                slice_id      : Number(h.slice_id !== undefined ? h.slice_id : 0) || 0,
-                narrative_time: h.narrative_time,
-                parentContent : content,
-            });
-        }
-    }
-    if (!all.length) return '';
-
-    const selected = selectAnimaSlices(all.map(item => ({ ...item, batch: item.batch_id, slice: item.slice_id, time: item.narrative_time })), buildAnimaRecallQuery(opts.query), getAnimaRecallCount());
-    return selected.map(item => item.text).join('\n\n');
-}
+const { getAnimaRecallCount, buildAnimaRecallQuery, selectAnimaSlices, getAnimaMemText } = createAnimaReader({
+    getContext, getSettings, getWrapperSettings, stripTags: memory.stripTags,
+});
 
 function getDatabasePrimaryWorldbookName(ctx = getContext()) {
     try {
@@ -7232,15 +5287,8 @@ function captureDatabaseWorldbookReader() {
     return async name => {
         const result = await context.loadWorldInfo(name);
         const entries = result?.entries;
-        if (Array.isArray(entries)) {
-            if (!entries.length) throw new Error('worldbook-entries-empty');
-            return entries;
-        }
-        if (entries && typeof entries === 'object') {
-            const values = Object.values(entries);
-            if (!values.length) throw new Error('worldbook-entries-empty');
-            return values;
-        }
+        if (Array.isArray(entries)) return entries;
+        if (entries && typeof entries === 'object') return Object.values(entries);
         throw new Error('worldbook-entries-invalid');
     };
 }
@@ -7263,7 +5311,8 @@ const qianQianJieMemoryAccess = createQianQianJieMemoryAccess({
 
 // Read from the selected memory source. Each caller decides whether a failure blocks its request.
 async function _getMemTextRaw(opts = {}) {
-    const { excludeMesIds, maxFloor, source, ...sourceOpts } = opts;
+    const { excludeMesIds, source, ...sourceOpts } = opts;
+    const { maxFloor } = opts;
     const s = getSettings();
     const selectedSource = source || (s.useQianQianJie ? 'qianqianjie'
         : s.useAnima ? 'anima'
@@ -7360,7 +5409,7 @@ function buildRecentGenerationHistory(ctx, historyLimit, opts = {}) {
                 reroll: opts.reroll,
                 stripTags: value => memory.stripTags(value, stripOpts),
             }));
-            if (opts.includeLinePlayerContext && !content.trim()) return null;
+            if (!content.trim()) return null;
             return { role: message.is_user ? 'user' : 'assistant', content, mesId };
         },
     });
@@ -7662,17 +5711,7 @@ function getLinesCacheKey() {
     return keyDesc('lines', 'user', '');
 }
 
-// ── 线·swipe 临时层（localStorage）─────────────────────────────────────────
-// 楼层没「固定」（用户还没发下一条消息）前，每份 swipe 的线临时存这里：
-// key = sp-lines-swipe-<chatId>-<mesId>；value = { baseline:<B0>, swipes:{ "<swipeId>": <merged> }, view, charName }。
-// baseline = 本楼生成前的线（pre-commit B0），保证每份 swipe 都从 B0 重推、不互相叠加污染。
-// swipe 存储与恢复由 linesFeature 持有；此处只适配宿主 chat/store/UI 能力。
-// 滑回已生成的 swipe：从临时层取回该 swipe 的线写回 store 当前活跃集 + 刷 UI，不请求 API。
-// 命中返回 true；无记录返回 false（交给调用方决定是否重算）。
-// 楼主文本签名（长度 + 首尾 32 字，避免全量哈希）：给「同 mesId 主文本变了 → 原楼重生成 = 重roll」检出用。
-// 不依赖 ST 的 CMR type / GENERATION_STARTED genType——实测流式重roll下 type=undefined、latch 也不触发，三路检测全漏。
-// 有时间戳则只签 <!-- SDC-start --> 与 <!-- SDC-end --> 之间的正文：正文出完后第三方插件在楼尾追加的变量块落在戳外、
-// 不再扰动签名 → 不再把「追加变量块」误判成重 roll、省一次 API。无戳（时钟关/AI 漏戳）回退整条 mes，零回归。
+// 楼层任务使用正文签名。优先取时间戳之间的正文，忽略末尾追加的变量块。
 function _floorSig(mid) {
     try {
         const t = String(getContext().chat?.[Number(mid)]?.mes ?? '');
@@ -7680,22 +5719,7 @@ function _floorSig(mid) {
         return body.length + '|' + body.slice(0, 32) + '|' + body.slice(-32);
     } catch { return ''; }
 }
-// 上一 AI 楼的定稿快照线（raw）：从 mesId-1 往前找第一条非 user/非 system 楼，读其快照 .line。
-// 那正是「本楼推进前」的线态 B0。快照每楼渲染即同步冻结、无 API 依赖，比 swipe 临时层可靠得多。
-// 找不到（本楼即首楼/greeting）返回 ''。供🔄重生成在临时层基线丢失时重建楼层基线 B0。
-function _prevAiFloorLines(mesId) {
-    try {
-        const chat = getContext().chat;
-        if (!Array.isArray(chat)) return '';
-        for (let i = Math.min(Number(mesId), chat.length) - 1; i >= 0; i--) {
-            const m = chat[i];
-            if (m && !m.is_user && !m.is_system) return snapshot.readSnapshot(i)?.line || '';
-        }
-    } catch { /* 空 */ }
-    return '';
-}
-// swipe / 重 roll 事件本身不自动请求线 API；滑回旧 swipe 时只复用已有临时层并本地重画。
-// 正常新 AI 楼的线推进仍只走 MESSAGE_RECEIVED → CHARACTER_MESSAGE_RENDERED 的统一入口。
+// 当前聊天的线从正式记录恢复。自动推进由收信与楼层渲染事件配合触发。
 function loadCachedLinesForCurrentChat() {
     const saved = readStore(getLinesCacheKey());
     if (saved?.raw) return linesFeature.renderLines(saved.raw);
@@ -7805,6 +5829,16 @@ const portableSame = (key, left, right) => {
 };
 let portableImportPickerIdentity = null;
 
+const { mountPortableImportOverlay, closeActivePortableImportOverlay } = createPortableImportOverlay({
+    stylesheetUrl: STYLESHEET_URL,
+    themeClass: () => `sp-${currentTheme}${(getSettings().themeMode || 'auto') !== 'auto' ? ` sp-forced-${currentTheme}` : ''}`,
+});
+const { importPortableFile, exportPortableModules } = createPortableChatActions({
+    customDialog, showToast, copyPlainText, mountPortableImportOverlay,
+    portableStorageAvailable, storageChatIdentity, storageChatStillCurrent,
+    currentPortableRoots, commitPortableImport, refreshPortableImportedModules,
+});
+
 function portableStorageAvailable(actionLabel) {
     if (currentCharacterExcluded()) return false;
     if (!getContext()?.chatId) { showToast(`请先打开一个聊天，再${actionLabel}`, null, 'info'); return false; }
@@ -7819,116 +5853,8 @@ function currentPortableRoots() {
     };
 }
 
-function portableModuleSummary(portablePackage, id) {
-    if (id === 'theater') return `${portablePackage.modules[id].saved.length} 条`;
-    const entries = portablePackage.modules[id].entries || {};
-    if (id === 'space') return `${normalizeSpaceHistory(entries['space-chat-user']).length} 条对话`;
-    return `${Object.keys(entries).length} 项`;
-}
-
-function downloadPortablePackage(data) {
-    const text = JSON.stringify(data, null, 2);
-    const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob); const anchor = document.createElement('a');
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    anchor.href = url; anchor.download = `gouhua-modules-${stamp}.json`; anchor.style.display = 'none';
-    document.body.appendChild(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-    return text;
-}
-
-async function exportPortableModules(preselected = null) {
-    if (!portableStorageAvailable('导出数据')) return false;
-    const identity = storageChatIdentity();
-    let selected = Array.isArray(preselected) ? preselected : null;
-    if (!selected) {
-        const result = await customDialog.selectMany({
-            title: '导出当前聊天的构画数据',
-            body: '按需勾选模块；默认不全选。至少选择一项。',
-            choices: PORTABLE_MODULES.map(item => ({ value: item.id, label: item.label })),
-            initialValues: [],
-            confirmText: '导出所选模块', cancelText: '取消',
-            validate: value => value.values.length ? '' : '请至少选择一个模块',
-        });
-        if (!result) return false;
-        selected = result.values;
-    }
-    if (!storageChatStillCurrent(identity) || !portableStorageAvailable('导出数据')) return false;
-    const built = buildPortableChatPackage({ selectedModules: selected, roots: currentPortableRoots() });
-    if (!built.ok) {
-        if (built.reason === 'no-content') {
-            const emptyLabels = (built.emptyModules || selected).map(portableModuleLabel);
-            await customDialog.choose({
-                title: '没有可导出的内容',
-                body: `所选模块没有内容：${emptyLabels.join('、')}。`,
-                note: '本次未生成导出文件。',
-                choices: [{ value: 'close', label: '知道了', primary: true }],
-            });
-        } else {
-            showToast(built.message || '没有可导出的数据', null, true);
-        }
-        return false;
-    }
-    const text = downloadPortablePackage(built.package);
-    const emptyLabels = built.emptyModules.map(portableModuleLabel);
-    const exportedLabels = built.package.selectedModules.map(portableModuleLabel);
-    if (emptyLabels.length) {
-        await customDialog.choose({
-            title: '导出完成',
-            body: `已导出：${exportedLabels.join('、')}。无内容，已跳过：${emptyLabels.join('、')}。`,
-            note: '已生成下载文件，文件中只包含有内容的模块。',
-            choices: [{ value: 'close', label: '知道了', primary: true }],
-        });
-        return true;
-    }
-    showToast(`已导出 ${exportedLabels.join('、')}`, async () => {
-        if (await copyPlainText(text)) showToast('数据包已复制');
-    });
-    return true;
-}
-
-let activePortableImportOverlayClose = null;
-
-function closeActivePortableImportOverlay() {
-    activePortableImportOverlayClose?.();
-}
-
-function mountPortableImportOverlay() {
-    closeActivePortableImportOverlay();
-    document.getElementById('sp-portable-import-overlay')?.remove();
-    const overlay = document.createElement('div');
-    overlay.id = 'sp-portable-import-overlay';
-    // Explicit viewport dimensions also cover ST's transformed html with a fixed body.
-    overlay.style.cssText = 'all:initial;position:fixed;inset:0;width:100dvw;height:100dvh;z-index:2147483647';
-    const shadow = overlay.attachShadow({ mode: 'open' });
-    const overlayTheme = `sp-${currentTheme}${(getSettings().themeMode || 'auto') !== 'auto' ? ` sp-forced-${currentTheme}` : ''}`;
-    shadow.innerHTML = `<link rel="stylesheet" href="${STYLESHEET_URL}">
-      <div class="sp-progress-overlay"><div class="sp-root sp-progress-card sp-dialog-sheet ${overlayTheme}" role="dialog" aria-modal="true">
-        <div class="sp-dialog-head">正在导入所选模块</div>
-        <div data-sp-portable-status class="sp-dialog-body">正在应用所选模块并更新界面…</div>
-        <button class="sp-dialog-button sp-dialog-button-primary" data-sp-portable-close type="button" hidden>关闭</button>
-    </div></div>`;
-    const block = event => { if (!overlay.contains(event.target)) { event.preventDefault(); event.stopImmediatePropagation(); } };
-    for (const name of ['keydown', 'keyup', 'pointerdown', 'mousedown', 'touchstart', 'click']) document.addEventListener(name, block, true);
-    document.documentElement.appendChild(overlay);
-    let closed = false;
-    const close = () => {
-        if (closed) return;
-        closed = true;
-        for (const name of ['keydown', 'keyup', 'pointerdown', 'mousedown', 'touchstart', 'click']) document.removeEventListener(name, block, true);
-        overlay.remove();
-        if (activePortableImportOverlayClose === close) activePortableImportOverlayClose = null;
-    };
-    activePortableImportOverlayClose = close;
-    return {
-        close,
-    };
-}
-
 async function commitPortableImport({ identity, originalRoots, portablePackage, selectedModules }) {
-    const originalPlan = createPortableImportPlan({ roots: originalRoots, portablePackage, selectedModules, targetChatId: identity.chatId });
-    if (!originalPlan.ok) return originalPlan;
-    // The preview/selection is the user confirmation. Rebase those selected roots
-    // against current live metadata, then make one ordinary host save call.
+    if (!storageChatStillCurrent(identity)) return { ok: false, reason: 'chat-conflict', commitState: 'conflict' };
     const ctx = getContext();
     if (!ctx) return { ok: false, reason: 'metadata-unavailable', commitState: 'not-dispatched' };
     ctx.chatMetadata ||= {};
@@ -7941,6 +5867,7 @@ async function commitPortableImport({ identity, originalRoots, portablePackage, 
     if (Object.entries(freshPlan.replacementRoots).every(([key, value]) => portableSame(key, freshRoots[key], value))) {
         return { ok: true, reason: 'no-change', commitState: 'local-applied', replacementRoots: freshPlan.replacementRoots };
     }
+    abortPortableImportTasks(selectedModules);
     for (const [key, value] of Object.entries(freshPlan.replacementRoots)) ctx.chatMetadata[key] = portableClone(value);
     prepareNormalChatStoreForSave(ctx);
     try {
@@ -7986,62 +5913,9 @@ function refreshPortableImportedModules(selectedModules) {
         refreshStoryClockInjection();
     }
     if (selected.has('theater')) theaterFeature.resetAfterStorageClear();
+    if (selected.has('calendar')) syncLatestAlmanacBlock();
+    else if (selected.has('points') || selected.has('lines')) refreshInlineWindow(true);
     void renderStorageUsage();
-}
-
-async function importPortableFile(file, identity) {
-    if (!file || !identity) return;
-    if (file.size > PORTABLE_CHAT_MAX_BYTES) { showToast('数据包超过 8 MB 限制', null, true); return; }
-    let text;
-    try { text = await file.text(); }
-    catch { showToast('无法读取这个文件', null, true); return; }
-    if (!portableStorageAvailable('导入数据')) return;
-    const parsed = parsePortableChatPackage(text);
-    if (!parsed.ok) { showToast(`导入失败：${parsed.message}`, null, true); return; }
-    const portablePackage = parsed.package;
-    const picked = await customDialog.selectMany({
-        title: '选择要导入的模块',
-        body: '勾选的模块会替换目标聊天里的对应模块；未勾选模块原样保留。',
-        choices: portablePackage.selectedModules.map(id => ({ value: id, label: `${portableModuleLabel(id)} · ${portableModuleSummary(portablePackage, id)}` })),
-        initialValues: portablePackage.selectedModules,
-        confirmText: '检查替换影响', cancelText: '取消',
-        validate: value => value.values.length ? '' : '请至少选择一个模块',
-    });
-    if (!picked || !portableStorageAvailable('导入数据')) return;
-    const previewRoots = currentPortableRoots();
-    const preview = createPortableImportPlan({ roots: previewRoots, portablePackage, selectedModules: picked.values, targetChatId: identity.chatId });
-    if (!preview.ok) { showToast(`导入失败：${preview.message || preview.reason}`, null, true); return; }
-    const selectedLabels = picked.values.map(portableModuleLabel).join('、');
-    const existingLabels = preview.existingModules.map(portableModuleLabel).join('、');
-    const dateNote = picked.values.includes('points') && !picked.values.includes('calendar') ? '点会沿用目标聊天现有的历法。' : '';
-    const decision = await customDialog.choose({
-        title: '确认替换所选模块',
-        body: `将导入：${selectedLabels}。${existingLabels ? `目标已有 ${existingLabels}，这些对应内容会被替换。` : '目标没有对应旧内容。'} 未选模块会保留。`,
-        note: `${dateNote} 如需备份，可先导出目标当前的这些模块；导出后请重新选择文件继续导入。`,
-        choices: [
-            { value: 'cancel', label: '取消' },
-            { value: 'backup', label: '先导出目标数据' },
-            { value: 'apply', label: '确认导入', primary: true },
-        ],
-    });
-    if (decision === 'backup') { await exportPortableModules(picked.values); return; }
-    if (decision !== 'apply' || !portableStorageAvailable('导入数据')) return;
-    const originalRoots = currentPortableRoots();
-    abortPortableImportTasks('portable-import');
-    // Apply the selected modules once through the ordinary chat metadata save.
-    const overlay = mountPortableImportOverlay();
-    let result;
-    try { result = await commitPortableImport({ identity, originalRoots, portablePackage, selectedModules: picked.values }); }
-    catch (error) { result = { ok: false, reason: 'import-failed', error, commitState: 'not-dispatched' }; }
-    if (result.ok && result.commitState === 'local-applied') {
-        overlay.close();
-        refreshPortableImportedModules(picked.values);
-        showToast(`已导入：${selectedLabels}`);
-        return;
-    }
-    overlay.close();
-    const conflict = result.commitState === 'conflict' || String(result.reason || '').includes('conflict');
-    showToast(conflict ? '目标模块在确认期间发生了变化，本次没有覆盖；请重新导入。' : '导入失败，所选模块未完成保存。', null, true);
 }
 
 async function exportCurrentChatDiagnosticPackage() {
@@ -8572,26 +6446,11 @@ async function deleteAlmanacItem(id) {
 
 // ─── Settings ─────────────────────────────────────────────────────────────────
 
-async function fetchApiEditorModels(cfg) {
-    parseAdditionalParams(cfg.spAdditionalParams);
-    if (!cfg.url || !cfg.key) throw new Error('请先填写 URL 和 Key。');
-    let status = 0;
-    try {
-        const res = await fetch('/api/backends/chat-completions/status', { method: 'POST', headers: getContext().getRequestHeaders(), body: JSON.stringify({ chat_completion_source: 'openai', reverse_proxy: normalizeApiUrl(cfg.url), proxy_password: cfg.key }) });
-        status = res.status;
-        if (!res.ok) throw new Error('request');
-        const data = await res.json(); if (data?.error) throw new Error('request');
-        const models = (data.data || data.models || []).map(m => typeof m === 'string' ? m : m?.id).filter(value => typeof value === 'string' && value).sort();
-        if (!models.length) throw new Error('empty'); return models;
-    } catch (error) {
-        throw new Error(status === 401 || status === 403 ? '模型列表读取失败：请检查 URL 和 Key。' : status === 404 ? '模型列表读取失败：请检查 URL。' : error.message === 'empty' ? '接口没有返回模型，请检查模型服务。' : '模型列表读取失败，请稍后重试。');
-    }
-}
-
 function toggleSettings() {
     settingsOpen = !settingsOpen;
     const $overlay = $in('#sp-settings-overlay');
     if (settingsOpen) {
+        renderApiPresetList();
         void pluginUpdatesReady.then(updates => updates.ensureChecked());
         renderQuickReplyShortcutStatus();
         const savedLinesMode = getLinesMode();
@@ -9035,10 +6894,10 @@ function bindMemoryHandlers() {
     });
     $in('#sp-mem-fill').on('click', async function () {
         if (currentCharacterExcluded()) return;
-        if ($(this).prop('disabled')) return;
+        if (memory.isMemoryBusy()) return showToast('记忆正在整理，完成后即可继续', null, 'info');
         clearMemoryCheckFeedback();
         setMemoryProgressVisible(true);
-        $(this).prop('disabled', true);
+        $inAll('#sp-mem-fill, #sp-mem-rebuild').prop('disabled', true);
         try {
             const result = await memory.fillMissing(({ current, total, done, aborted }) => {
                 updateMemoryProgress(current, total, aborted);
@@ -9051,7 +6910,7 @@ function bindMemoryHandlers() {
         } catch (err) {
             showToast('补齐失败：' + diagnosticMessage(err), null, true);
         } finally {
-            $(this).prop('disabled', false);
+            $inAll('#sp-mem-fill, #sp-mem-rebuild').prop('disabled', false);
             setMemoryProgressVisible(false);
             refreshMemoryStatus();
         }
@@ -9068,10 +6927,10 @@ function bindMemoryHandlers() {
             cancelText : '取消',
         });
         if (!ok) return;
-        if ($(this).prop('disabled')) return;
+        if (memory.isMemoryBusy()) return showToast('记忆正在整理，完成后即可继续', null, 'info');
         clearMemoryCheckFeedback();
         setMemoryProgressVisible(true);
-        $(this).prop('disabled', true);
+        $inAll('#sp-mem-fill, #sp-mem-rebuild').prop('disabled', true);
         try {
             const result = await memory.rebuildAll(({ current, total, done, aborted, phase }) => {
                 updateMemoryProgress(current, total, aborted, phase);
@@ -9082,7 +6941,7 @@ function bindMemoryHandlers() {
         } catch (err) {
             showToast('重构失败：' + diagnosticMessage(err), null, true);
         } finally {
-            $(this).prop('disabled', false);
+            $inAll('#sp-mem-fill, #sp-mem-rebuild').prop('disabled', false);
             setMemoryProgressVisible(false);
             refreshMemoryStatus();
         }
@@ -9141,287 +7000,6 @@ function renderAdultRow() {
     $row.html(ADULT_MODES.map(v => `<label class="sp-mode-opt"><input type="radio" name="sp-lines-adult-mode" value="${v}"${v === current ? ' checked' : ''}><span>${escapeHtml(ADULT_MODE_LABELS[v])}</span></label>`).join(''));
 }
 
-// Render world-info entry checklist for the current character into #sp-wi-list.
-// Perf: builds one HTML string + inserts once, uses event delegation on the list root.
-let _wiEntryCache = new Map();   // key → entry object, for eye-button popup lookup
-let _wiListRevision = 0;
-
-function _wiListIdentity(ctx) {
-    return JSON.stringify({
-        chatId: String(ctx?.chatId ?? ''),
-        characterId: String(ctx?.characterId ?? ''),
-        characterKey: charStableKey(ctx),
-    });
-}
-
-// Nearest scrollable ancestor — used to keep the viewport steady across a
-// re-render (adding/removing an extra book rebuilds the whole list).
-function _wiScrollParent(el) {
-    let p = el && el.parentElement;
-    while (p) {
-        const oy = getComputedStyle(p).overflowY;
-        if ((oy === 'auto' || oy === 'scroll') && p.scrollHeight > p.clientHeight) return p;
-        p = p.parentElement;
-    }
-    return null;
-}
-
-async function renderWiList() {
-    const ctx = getContext();
-    const $list = $in('#sp-wi-list');
-    const revision = ++_wiListRevision;
-    const identity = _wiListIdentity(ctx);
-    const isCurrent = () => revision === _wiListRevision && identity === _wiListIdentity(getContext());
-
-    // Snapshot the current expand + scroll state BEFORE the loading placeholder
-    // wipes the DOM, so a re-render doesn't spring every <details> group back open
-    // or bounce the viewport. First open has no groups yet → everything defaults
-    // open as before.
-    const prevSources = new Set();
-    const openSources = new Set();
-    $list.find('.sp-wi-group').each(function () {
-        const src = String(this.getAttribute('data-source') || '');
-        prevSources.add(src);
-        if (this.open) openSources.add(src);
-    });
-    const hadGroups = prevSources.size > 0;
-    const scrollEl = _wiScrollParent($list[0]);
-    const savedScroll = scrollEl ? scrollEl.scrollTop : 0;
-
-    $list.html('<span class="sp-cfg-hint">正在加载世界书条目…</span>');
-
-    let entries;
-    try {
-        entries = await getCharBookEntries(ctx);
-    } catch (err) {
-        if (!isCurrent()) return;
-        $list.html(`<span class="sp-cfg-hint">加载失败：${escapeHtml(diagnosticMessage(err))}</span>`);
-        return;
-    }
-    if (!isCurrent()) return;
-
-    // Cache entries for the eye-button popup
-    if (!isCurrent()) return;
-    _wiEntryCache = new Map(entries.map(e => [e.key, e]));
-
-    const selection = ensureCurrentWiSelection(ctx, entries);
-
-    // Two-level group: scope (char / chat / persona / global) → source (book name) → entries.
-    // Preserves entry order within each source: char, chat, persona, then global.
-    const scopes = new Map([['char', new Map()], ['chat', new Map()], ['persona', new Map()], ['global', new Map()]]);
-    for (const e of entries) {
-        const scopeGroup = scopes.get(e.scope) || scopes.get('char');
-        if (!scopeGroup.has(e.source)) scopeGroup.set(e.source, []);
-        scopeGroup.get(e.source).push(e);
-    }
-    const SCOPE_LABELS = { char: '角色卡世界书', chat: '当前聊天世界书', persona: '用户世界书', global: '全局世界书' };
-
-    // Build HTML in one pass.
-    const parts = [];
-    const loadFailures = entries.loadFailures || [];
-    if (loadFailures.length) {
-        parts.push('<span class="sp-cfg-hint">有世界书未能读取，当前列表可能不完整。</span>');
-    }
-    if (entries.length) {
-        parts.push(`<div class="sp-wi-all-row">
-            <label class="sp-wi-toggle-all">
-                <input type="checkbox" id="sp-wi-select-all"> 全选 / 全不选
-            </label>
-            <span class="sp-wi-count">${entries.length} 条</span>
-        </div>`);
-    } else if (!loadFailures.length) {
-        parts.push('<span class="sp-cfg-hint">当前角色没有关联 / 全局启用的世界书。</span>');
-    }
-
-    for (const [scope, groups] of scopes) {
-        if (!groups.size) continue;
-        const scopeCount = [...groups.values()].reduce((n, g) => n + g.length, 0);
-        parts.push(`<div class="sp-wi-scope">
-            <div class="sp-wi-scope-label">${escapeHtml(SCOPE_LABELS[scope])} <span class="sp-wi-scope-count">${scopeCount} 条</span></div>`);
-        for (const [source, group] of groups) {
-            // Each book is collapsible; default open. summary shows a
-            // per-book "select-all" checkbox (indeterminate when partial).
-            const groupChecked = group.filter(e => worldInfoSelectionAllows(selection, e.key)).length;
-            const groupAllOn   = groupChecked === group.length;
-            const groupAllOff  = groupChecked === 0;
-            const escSrc       = escapeAttr(source);
-            // Preserve prior expand state across re-renders; open by default on the
-            // first render and for a newly-appearing book (source not seen before).
-            const groupOpen = !hadGroups || openSources.has(source) || !prevSources.has(source);
-            parts.push(`<details class="sp-wi-group" data-source="${escSrc}"${groupOpen ? ' open' : ''}>
-                <summary class="sp-wi-source-label">
-                    <input type="checkbox" class="sp-wi-group-cb" data-source="${escSrc}"${groupAllOn ? ' checked' : ''}${!groupAllOn && !groupAllOff ? ' data-indeterminate="true"' : ''}>
-                    <span class="sp-wi-source-name">${escapeHtml(source)}</span>
-                    <span class="sp-wi-group-count">${group.length} 条</span>
-                </summary>
-                <div class="sp-wi-items">`);
-            for (const e of group) {
-                const checked = worldInfoSelectionAllows(selection, e.key);
-                parts.push(`<div class="sp-wi-card${checked ? '' : ' sp-wi-card-off'}" data-key="${escapeAttr(e.key)}" data-source="${escSrc}" role="button" tabindex="0">
-                    <div class="sp-wi-card-head">
-                        <input type="checkbox" class="sp-wi-cb" data-key="${escapeAttr(e.key)}"${checked ? ' checked' : ''}>
-                        <span class="sp-wi-label">${escapeHtml(e.label)}</span>
-                    </div>
-                    <div class="sp-wi-card-body">
-                        <div class="sp-wi-preview">${e.preview ? escapeHtml(e.preview) + '…' : '<span class="sp-wi-empty">（无内容）</span>'}</div>
-                        <button class="sp-wi-view-btn" type="button" title="查看全文" data-key="${escapeAttr(e.key)}">${icon("eye")}</button>
-                    </div>
-                </div>`);
-            }
-            parts.push(`</div></details>`);
-        }
-        parts.push(`</div>`);
-    }
-
-    // Single DOM write
-    if (!isCurrent()) return;
-    $list[0].innerHTML = parts.join('');
-
-    // Event delegation — one handler for the whole list, regardless of entry count
-    $list.off('.wi').on('click.wi', '.sp-wi-view-btn', function (ev) {
-        ev.stopPropagation();
-        const key = $(this).data('key');
-        const entry = _wiEntryCache.get(key);
-        if (entry) showWiEntryFull(entry);
-    }).on('click.wi', '.sp-wi-card', function (ev) {
-        if ($(ev.target).closest('.sp-wi-view-btn').length) return;
-        const $card = $(this);
-        const $cb   = $card.find('.sp-wi-cb');
-        if (ev.target !== $cb[0]) {
-            $cb.prop('checked', !$cb.prop('checked'));
-        }
-        $card.toggleClass('sp-wi-card-off', !$cb.prop('checked'));
-        syncWiSelectAll();
-        saveCurrentWiSelection();
-    }).on('keydown.wi', '.sp-wi-card', function (ev) {
-        if (ev.key !== ' ' && ev.key !== 'Enter') return;
-        ev.preventDefault();
-        const $card = $(this);
-        const $cb   = $card.find('.sp-wi-cb');
-        $cb.prop('checked', !$cb.prop('checked'));
-        $card.toggleClass('sp-wi-card-off', !$cb.prop('checked'));
-        syncWiSelectAll();
-        saveCurrentWiSelection();
-    }).on('change.wi', '#sp-wi-select-all', function () {
-        const checked = this.checked;
-        $list.find('.sp-wi-cb').prop('checked', checked);
-        $list.find('.sp-wi-card').toggleClass('sp-wi-card-off', !checked);
-        $list.find('.sp-wi-group-cb').prop({ checked, indeterminate: false });
-        saveCurrentWiSelection();
-    }).on('change.wi', '.sp-wi-group-cb', function (ev) {
-        // Per-book select-all — flip every entry in this <details> group
-        ev.stopPropagation();
-        const $group = $(this).closest('.sp-wi-group');
-        const checked = this.checked;
-        $group.find('.sp-wi-cb').prop('checked', checked);
-        $group.find('.sp-wi-card').toggleClass('sp-wi-card-off', !checked);
-        this.indeterminate = false;
-        syncWiSelectAll();
-        saveCurrentWiSelection();
-    }).on('click.wi', '.sp-wi-group-cb', function (ev) {
-        // Don't let click on the summary's checkbox also toggle <details> open/close
-        ev.stopPropagation();
-    });
-
-    // Keep the viewport where it was across a re-render (skip on first open).
-    if (scrollEl && hadGroups) scrollEl.scrollTop = savedScroll;
-
-    syncWiSelectAll();
-}
-
-function syncWiSelectAll() {
-    const $cbs = $inAll('#sp-wi-list .sp-wi-cb');
-    if (!$cbs.length) return;
-    const total   = $cbs.length;
-    const checked = $cbs.filter(':checked').length;
-    const $all = $in('#sp-wi-select-all')[0];
-    if ($all) {
-        $all.checked       = checked === total;
-        $all.indeterminate = checked > 0 && checked < total;
-    }
-    // Refresh each group's per-book checkbox based on its own entries
-    $inAll('#sp-wi-list .sp-wi-group').each(function () {
-        const $g = $(this);
-        const $groupCb = $g.find('.sp-wi-group-cb')[0];
-        if (!$groupCb) return;
-        const gCbs = $g.find('.sp-wi-cb');
-        const gTotal = gCbs.length;
-        const gChecked = gCbs.filter(':checked').length;
-        $groupCb.checked       = gChecked === gTotal;
-        $groupCb.indeterminate = gChecked > 0 && gChecked < gTotal;
-    });
-}
-
-// 解析 ST 里注册的「全部世界书名」——供全局排除清单用。
-// getWorldInfoNames() 只读内存缓存 world_names，而它要 updateWorldInfoList()（拉
-// /api/worldinfo/list）才填；用户没开过酒馆 WI 面板 → 缓存冷 → 清单空。读书路径不受影响
-// （走 loadWorldInfo/TavernHelper 直取），所以会出现「读书正常、排除清单空」。分层兜底、
-// 首个非空即用：
-//   1. 暖缓存 getWorldInfoNames()（已填则零成本）
-//   2. TavernHelper（跨分支便携：新 getWorldbookNames / 旧 getLorebooks）
-//   3. 强制刷新 updateWorldInfoList() 再读——/api/worldinfo/list 权威、根治空清单
-async function getAllWorldNames(ctx) {
-    try {
-        const cached = typeof ctx.getWorldInfoNames === 'function' ? ctx.getWorldInfoNames() : [];
-        if (Array.isArray(cached) && cached.length) return cached;
-    } catch {}
-    try {
-        const th = globalThis?.TavernHelper;
-        const fn = th?.getWorldbookNames || th?.getLorebooks;
-        if (typeof fn === 'function') {
-            const list = await fn.call(th);
-            if (Array.isArray(list) && list.length) return list;
-        }
-    } catch {}
-    try {
-        if (typeof ctx.updateWorldInfoList === 'function') {
-            await ctx.updateWorldInfoList();
-            const refreshed = typeof ctx.getWorldInfoNames === 'function' ? ctx.getWorldInfoNames() : [];
-            if (Array.isArray(refreshed)) return refreshed;
-        }
-    } catch {}
-    return [];
-}
-
-// 全局排除清单列出 ST 中所有世界书；勾选后构画不读取该书。
-// 存 s.wiExcludeBooks（全局），与 renderWiList 的按角色卡挑选正交。书多（三四十本）时套进
-// 内联抽屉 + 查找框：本函数只铺行，查找靠 _filterWiExcludeList 纯前端隐/显，不重渲（重渲会
-// 打断查找框输入焦点）。名单经 getAllWorldNames 解析（冷缓存会强刷 /api/worldinfo/list）。
-async function renderWiExcludeList() {
-    const $list = $in('#sp-wi-exclude-list');
-    if (!$list.length) return;
-    const ctx = getContext();
-    let names = await getAllWorldNames(ctx);
-    names = [...new Set((names || []).filter(n => typeof n === 'string' && n))].sort((a, b) => a.localeCompare(b, 'zh'));
-    const excluded = getWiExcludeSet();
-    _syncWiExcludeCount(excluded.size, names.length);
-    if (!names.length) {
-        $list.html('<span class="sp-cfg-hint">当前没有任何世界书。</span>');
-        return;
-    }
-    const rows = names.map(name => {
-        const on = hasWiExcluded(name, excluded);
-        return `<label class="sp-wi-exclude-row${on ? ' sp-wi-exclude-on' : ''}" data-name="${escapeAttr(name)}">
-            <input type="checkbox" class="sp-wi-exclude-cb" data-name="${escapeAttr(name)}"${on ? ' checked' : ''}>
-            <span class="sp-wi-exclude-name">${escapeHtml(name)}</span>
-        </label>`;
-    }).join('');
-    $list[0].innerHTML = rows;
-    $list.off('.wix').on('change.wix', '.sp-wi-exclude-cb', function () {
-        const name = String($(this).data('name') || '');
-        setWiExcluded(name, this.checked);
-        $(this).closest('.sp-wi-exclude-row').toggleClass('sp-wi-exclude-on', this.checked);
-        _syncWiExcludeCount(getWiExcludeSet().size, names.length);
-        renderWiList();   // 排除变化即时反映到上面的按角色卡挑选列表（被排除的书从中消失/重现）
-    });
-    // 查找框：一次性绑定（每次 render 都重绑，off 先解旧的），输入即隐/显匹配行。
-    const $search = $in('#sp-wi-exclude-search');
-    $search.off('.wix').on('input.wix', function () {
-        _filterWiExcludeList(String(this.value || '').trim().toLowerCase());
-    });
-    if ($search.val()) _filterWiExcludeList(String($search.val()).trim().toLowerCase());
-}
-
 function renderCharacterExcludeList() {
     const $list = $in('#sp-character-exclude-list');
     if (!$list.length) return;
@@ -9470,75 +7048,6 @@ function _syncCharacterExcludeCount(excludedN, totalN) {
     if (!$count.length) return;
     $count.text(excludedN > 0 ? `已排除 ${excludedN} / 共 ${totalN}` : `共 ${totalN}`)
         .toggleClass('sp-wi-exclude-count-active', excludedN > 0);
-}
-
-// 查找框纯前端过滤：名字含关键词的行显示、其余隐藏；空词全显。
-function _filterWiExcludeList(kw) {
-    const $rows = $inAll('#sp-wi-exclude-list .sp-wi-exclude-row');
-    if (!kw) { $rows.show(); return; }
-    $rows.each(function () {
-        const name = String(this.getAttribute('data-name') || '').toLowerCase();
-        this.style.display = name.includes(kw) ? '' : 'none';
-    });
-}
-
-// 抽屉标题右侧的计数徽标：「已排除 M / 共 N」，M=0 时只显总数、淡化。
-function _syncWiExcludeCount(excludedN, totalN) {
-    const $c = $in('#sp-wi-exclude-count');
-    if (!$c.length) return;
-    $c.text(excludedN > 0 ? `已排除 ${excludedN} / 共 ${totalN}` : `共 ${totalN}`)
-      .toggleClass('sp-wi-exclude-count-active', excludedN > 0);
-}
-
-// Full-text popup for a single world-info entry
-function showWiEntryFull(entry) {
-    $in('#sp-wi-fullview').remove();
-    const $overlay = $(`<div id="sp-wi-fullview" class="sp-wi-fullview">
-        <div class="sp-wi-fullview-sheet">
-            <div class="sp-wi-fullview-head">
-                <div class="sp-wi-fullview-title">
-                    <div class="sp-wi-fullview-source">${escapeHtml(entry.source)}</div>
-                    <div class="sp-wi-fullview-label">${escapeHtml(entry.label)}</div>
-                </div>
-                <button class="sp-icon-btn sp-wi-fullview-close" title="关闭">${icon("x")}</button>
-            </div>
-            <div class="sp-wi-fullview-body">${escapeHtml(entry.content || '').replace(/\n/g, '<br>')}</div>
-        </div>
-    </div>`);
-    $overlay.on('click', function (e) {
-        if (e.target === this) $overlay.remove();
-    });
-    $overlay.find('.sp-wi-fullview-close').on('click', () => $overlay.remove());
-    $in('.sp-sheet').append($overlay);
-}
-
-function renderApiPresetList() {
-    const list = apiEditorActions.list(), s = getSettings(), activeId = s.apiPresetActiveId || '';
-    const rows = (selected, follow) => `<button type="button" class="sp-preset-item${!selected ? ' sp-preset-item-active' : ''}" data-id="">${follow}</button>` + list.map(p => `<button type="button" class="sp-preset-item${p.id === selected ? ' sp-preset-item-active' : ''}" data-id="${escapeAttr(p.id)}">${escapeHtml(p.name || '未命名')}</button>`).join('');
-    $in('#sp-preset-list').html(rows(activeId, '主配置'));
-    $in('#sp-preset-label').text(list.find(p => p.id === activeId)?.name || '主配置');
-    $in('#sp-util-preset-list').html(rows(s.utilityPresetId || '', '跟随内容 API'));
-    const utility = list.find(p => p.id === s.utilityPresetId);
-    $in('#sp-util-preset-label').text(utility ? utility.url && utility.key ? utility.name : `${utility.name}（未配置完整，跟随内容 API）` : '跟随内容 API');
-    $in('#sp-theater-preset-list').html(rows(s.theaterPresetId || '', '跟随内容 API'));
-    const theater = list.find(p => p.id === s.theaterPresetId);
-    $in('#sp-theater-preset-label').text(theater ? theater.url && theater.key ? theater.name : `${theater.name}（未配置完整，跟随内容 API）` : '跟随内容 API');
-    const ready = !!(loadCfg().url && loadCfg().key);
-    $in('#sp-api-status').toggleClass('sp-notice-ok', ready).toggleClass('sp-notice-warn', !ready).html(`${icon(ready ? 'circle-check' : 'alert-triangle')}${ready ? '已配置独立 API，后台生成不影响聊天' : '未配置内容 API：可编辑主配置，或新增 API 后选择'}`);
-}
-function renderUtilityPresetList() { renderApiPresetList(); }
-function renderTheaterPresetList() { renderApiPresetList(); }
-function showPresetHint(message) { $in('#sp-preset-hint').text(message).show(); }
-function bindApiPresetEvents() {
-    for (const [role, prefix] of [['content', 'sp'], ['utility', 'sp-util'], ['theater', 'sp-theater']]) {
-        $in(`#${prefix}-preset-box`).on('click', function (event) { event.preventDefault(); $in(`#${prefix}-preset-list`).slideToggle(120); $(this).toggleClass('sp-preset-box-open'); });
-        $in(`#${prefix}-preset-list`).on('click', '.sp-preset-item', async function () {
-            try { await apiEditorActions.select(role, $(this).attr('data-id') || ''); $in(`#${prefix}-preset-list`).slideUp(120); $in(`#${prefix}-preset-box`).removeClass('sp-preset-box-open'); renderApiPresetList(); }
-            catch (error) { showPresetHint(error?.message || '保存 API 选择失败。'); }
-        });
-        $in(`#sp-api-edit-${role}`).on('click', () => { void openApiPresetEditor({ dialog: customDialog, actions: apiEditorActions, role, parseExcludeParams, fetchModels: fetchApiEditorModels, onSaved: renderApiPresetList }).catch(() => {}); });
-    }
-    $in('#sp-api-new').on('click', () => { void openApiPresetEditor({ dialog: customDialog, actions: apiEditorActions, parseExcludeParams, fetchModels: fetchApiEditorModels, onSaved: renderApiPresetList }).catch(() => {}); });
 }
 
 function syncPrimaryTextColor(theme) {

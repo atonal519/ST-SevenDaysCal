@@ -4,5 +4,5 @@ export function normalizeEditableText(value) {
 }
 
 export function validatePointDescription(value) {
-    return String(value ?? '').includes('|') ? '点描述不能包含半角竖线「|」' : '';
+    return /[|｜]/.test(String(value ?? '')) ? '点字段不能包含竖线「|」或「｜」' : '';
 }

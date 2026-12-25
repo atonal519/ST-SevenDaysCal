@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { migrateFromIndexedDB } from './legacy.js';
 import { createCoordinateFeature } from './feature.js';
 import { createCoordinateRenderer } from './render.js';
 import { createCoordinateRepository } from './repository.js';
@@ -91,7 +92,7 @@ test('Space favorites save a complete snapshot under the source chat and reuse a
     ]);
     assert.equal((await fresh.getItem('space-first')).text, text);
     assert.deepEqual(await fresh.findItemIdsByFloor('chat-1', 0), []);
-    assert.equal(await fresh.adoptOrphans('角色', ['chat-2'], 'chat-2', '另一个故事', 'hash-2'), 0);
+    await h.feature.onChatChanged({ chatId: 'chat-2' });
     assert.equal((await fresh.getItem('space-first')).chatId, 'chat-1');
     assert.deepEqual(h.uploads.map(upload => upload.name), [fileNameOf('space-first'), INDEX_NAME, fileNameOf('space-second'), INDEX_NAME]);
     assert.ok(!h.events.includes('saveChatDebounced'));
@@ -115,7 +116,7 @@ test('notes use the actual chat even when a hash appears late or is shared with 
     await h.feature.saveSpaceNote({ id: 'after-hash', text: '第二条' });
     h.context.chatId = 'branch';
     await h.feature.saveSpaceNote({ id: 'branch-note', text: '分支设定' });
-    await h.repository.healChatByHash('branch', '分支', 42);
+    await h.feature.onChatChanged({ chatId: 'branch', chatIdHash: 42 });
     const buckets = new Map((await h.repository.listByChat()).map(bucket => [bucket.chatId, bucket.items.map(item => item.id).sort()]));
     assert.equal(buckets.size, 2);
     assert.deepEqual(buckets.get('chat-1'), ['after-hash', 'before-hash']);
@@ -266,4 +267,50 @@ test('clicking an existing favorite still cancels it without opening the tag dia
     assert.equal(h.uploads[0].name, INDEX_NAME);
     assert.equal(h.context.chat[0].extra?.[REPLY_MARKER_KEY], undefined);
     assert.equal(h.toasts.some(([message]) => message === '已取消收藏'), true);
+});
+
+test('floor bookmarks stay with their actual branch and independent windows retain each other’s index entries', async () => {
+    const h = coordinateHarness();
+    const second = createCoordinateRepository({ ports: h.repository.ports });
+    await second.getAllItems();
+    const floor = { floorIndex: 2, charName: '角色', chatIdHash: 42, html: '原文' };
+    await h.repository.addItem({ ...floor, id: 'a', chatId: 'main' });
+    await second.addItem({ ...floor, id: 'b', chatId: 'branch' });
+    await h.feature.onChatChanged({ chatId: 'branch', chatIdHash: 42 });
+    assert.equal((await second.listByChat()).length, 2);
+    assert.equal((await h.repository.getItem('a')).chatId, 'main');
+    await h.repository.renameChatId('main', 'renamed', '新名');
+    assert.equal((await h.repository.getItem('a')).chatId, 'renamed');
+    assert.equal((await h.repository.getItem('b')).chatId, 'branch');
+    assert.equal(await h.repository.countItems(), 2);
+});
+
+test('旧坐标迁入当前仓库，全部写入成功后才删除旧库', async () => {
+    const rows = [{ id: 'one' }, { id: 'two' }];
+    const writes = [];
+    const deleted = [];
+    const request = result => {
+        const req = { result };
+        queueMicrotask(() => req.onsuccess());
+        return req;
+    };
+    const indexedDBRef = {
+        open: () => request({
+            objectStoreNames: { contains: key => key === 'items' },
+            transaction: () => ({ objectStore: () => ({ getAll: () => request(rows) }) }),
+        }),
+        deleteDatabase: name => deleted.push(name),
+    };
+    const repository = { addItem: async item => {
+        if (item.id === 'two' && writes.length === 1) throw new Error('保存中断');
+        writes.push(item.id);
+    } };
+    const first = await migrateFromIndexedDB({ repository, indexedDBRef });
+    assert.equal(first.failed, true);
+    assert.equal(first.migrated, 1);
+    assert.deepEqual(deleted, []);
+    const next = await migrateFromIndexedDB({ repository, indexedDBRef });
+    assert.equal(next.migrated, 2);
+    assert.deepEqual(writes, ['one', 'one', 'two']);
+    assert.deepEqual(deleted, ['sp-anchor']);
 });

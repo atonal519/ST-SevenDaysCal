@@ -1,6 +1,8 @@
+import { markLedgerError } from './diagnostics.js';
+import { sameLedgerEpisode } from './schema.js';
 import { ledgerSourceFingerprint, legacyLedgerSourceFingerprint } from './reconcile.js';
 import { ledgerOwnerIdentity, sameLedgerOwner } from './owner.js';
-import { createGenerationDiagnosticScope, diagnosticMessage, makeDiagnosticError, runGenerationUiEffect } from '../../api/diagnostics.js';
+import { createGenerationDiagnosticScope, makeDiagnosticError, runGenerationUiEffect } from '../../api/diagnostics.js';
 import { UI_REFRESH_FAILURE_TEXT } from '../ui/panel-failure.js';
 import { ledgerEntryWithinCutoff } from './date.js';
 import { ledgerGenerationBlock } from './settings.js';
@@ -16,7 +18,7 @@ export const LEDGER_FIELD_SPEC = `- 每个事件一行，用全角竖线「｜�
   · 牵扯：涉及的人物，多个用顿号「、」分隔；没有就留空
   · 标签：检索关键词，多个用「、」分隔（如：伤、左手、身体）
   · 现状：此刻状态的完整句（如「新伤口，仍在流血。」），必须以合适的终止标点结束；若句末有闭合引号，标点写在引号内
-  · 到期：只有这件事有一个「你会特意关心的具体未来日子」才填——约定的赴约日、或周期里你想知道「下次哪天」的（月经、发薪、值班）。纯背景例行、天天都在做、不用盯某天的（每日洗漱更衣、每天喂马、日常晨练）到期留空。填时写大致哪天（如「第3月20日」，本世界观自定义历法请按其月名/月序），说不清也留空
+  · 到期：只有这件事有一个「你会特意关心的具体未来日子」才填——约定的赴约日、或周期里你想知道「下次哪天」的（月经、发薪、值班）。纯背景例行、天天都在做、不用盯某天的（每日洗漱更衣、每天喂马、日常晨练）到期留空。填时写大致哪天（年份明确时写完整年月日，未知时只写月日，如「第3月20日」，本世界观自定义历法请按其月名/月序），说不清也留空
   · 周期：仅周期类填天数（如 30）；其它类型留空
   · 来源锚：只能填正文前的可信 FxxS/FxxE 令牌；角色卡/世界书既定机制填 SET；没有把握时留空`;
 let env = { context: () => ({}), parseClock: () => ({}), parseDate: () => null, stripTags: text => text, settings: () => ({}), systemTypes: {}, eventTypes: LEDGER_EVENT_TYPES, fieldSpec: LEDGER_FIELD_SPEC };
@@ -61,9 +63,10 @@ function parseFloorClock(text, floor) {
     return { calendar, clock: env.parseClock(text, calendar) };
 }
 function sideClock(clock, side, calendar = null) {
+    if (clock?.duplicate) return { stamp: null, date: null };
     const meta = side === 'S' ? clock?.startMeta : clock?.endMeta;
     const stamp = side === 'S' ? clock?.start : clock?.end;
-    return { stamp, date: meta?.date || (stamp ? env.parseDate(stamp, calendar) : null) };
+    return { stamp, date: meta && Object.hasOwn(meta, 'date') ? meta.date : (stamp ? env.parseDate(stamp, calendar) : null) };
 }
 export function ledgerFloorDateContext(floor = null) {
     const chat = env.context().chat || [];
@@ -128,28 +131,6 @@ export function ledgerSourceAnchor(token, sourceMap) {
     const key = String(token || '').trim(); if (key === 'SET') return { 楼层: null, 历日期: null }; const source = sourceMap?.get(key); if (!source) return null;
     const raw = env.context().chat?.[source.floor]?.mes || ''; const { calendar, clock } = parseFloorClock(raw, source.floor); const date = sideClock(clock, source.token.endsWith('S') ? 'S' : 'E', calendar).date; return date ? { 楼层: source.floor, 历日期: date } : null;
 }
-export function ledgerSourcesStable(sources) { const chat = env.context().chat || []; return (sources || []).every(source => { const msg = chat[source.floor]; return ledgerNarrativeMessage(msg) && String(msg.mes || '') === source.signature; }); }
-export function ledgerRecordsStable(records, chatId) {
-    const chat = env.context().chat || [];
-    return (records || []).every(record => { const msg = chat[record.floor]; if (!ledgerNarrativeMessage(msg) || String(msg.mes || '') !== record.signature) return false; const identity = record.identity || {}; if (!!msg.is_user !== !!identity.is_user || !!msg.is_system !== !!identity.is_system) return false; if (String(msg.name || '') !== String(identity.name || '') || String(msg.extra?.type || '') !== String(identity.type || '')) return false; const { calendar, clock } = parseFloorClock(String(msg.mes || ''), record.floor); return (record.sources || []).every(source => { const side = String(source.token || '').endsWith('S') ? 'S' : String(source.token || '').endsWith('E') ? 'E' : ''; if (!side || source.signature !== record.signature) return false; const date = sideClock(clock, side, calendar).date; return !!date && date.month === source.date.month && date.day === source.date.day && (date.year == null || source.date.year == null || date.year === source.date.year) && (date.eraLabel == null || source.date.eraLabel == null || date.eraLabel === source.date.eraLabel); }); });
-}
-export function ledgerRecordCollectionStable(records, chatId, limit = null, maxFloor = Infinity) {
-    if (!ledgerRecordsStable(records, chatId)) return false;
-    const expected = Array.isArray(records) ? records : [], current = ledgerAiFloorRecords(limit, maxFloor);
-    if (current.length !== expected.length) return false;
-    const dateKey = date => JSON.stringify([date?.year ?? null, date?.eraLabel ?? null, date?.month ?? null, date?.day ?? null]);
-    return expected.every((record, index) => {
-        const live = current[index];
-        if (!live || live.floor !== record.floor || live.signature !== record.signature || live.content !== record.content) return false;
-        const identity = record.identity || {}, liveIdentity = live.identity || {};
-        if (!!liveIdentity.is_user !== !!identity.is_user || !!liveIdentity.is_system !== !!identity.is_system || String(liveIdentity.name || '') !== String(identity.name || '') || String(liveIdentity.type || '') !== String(identity.type || '')) return false;
-        const sources = Array.isArray(record.sources) ? record.sources : [], liveSources = Array.isArray(live.sources) ? live.sources : [];
-        return liveSources.length === sources.length && sources.every((source, sourceIndex) => {
-            const liveSource = liveSources[sourceIndex];
-            return !!liveSource && liveSource.token === source.token && liveSource.floor === source.floor && liveSource.stamp === source.stamp && dateKey(liveSource.date) === dateKey(source.date);
-        });
-    });
-}
 export function ledgerLegacyAnchor(sourceList) { const dates = new Map(); for (const source of sourceList || []) dates.set(`${source.date.month}/${source.date.day}`, source.date); return dates.size === 1 ? { 楼层: null, 历日期: [...dates.values()][0] } : { 楼层: null, 历日期: null }; }
 export function ledgerSourceBatches(sources, size = CAPTURE_FLOORS) { const list = Array.isArray(sources) ? sources : []; const batches = []; for (let i = 0; i < list.length; i += size) batches.push(list.slice(i, i + size)); return batches; }
 // 纯捕获计划器：只给活跃、未锁的真实 ID 生成受限 patch；重复候选折叠。
@@ -158,19 +139,8 @@ export function planLedgerCapture({ entries = [], candidates = [], sourceMap = n
     const active = (entries || []).filter(e => e?.状态 !== '已了结' && e?.锁 !== '用户锁' && validSource(e)
         && ledgerEntryWithinCutoff(e, Number.isInteger(captureFloor) ? captureFloor : Infinity));
     const byId = new Map(active.filter(e => /^L\d+$/i.test(String(e.id || ''))).map(e => [String(e.id), e]));
-    const additions = [], patches = [], seen = new Set(), patched = new Set();
+    const additions = [], patches = [], patched = new Set();
     const trusted = token => { const t = String(token || '').trim(); const source = sourceMap?.get?.(t); return !!source && /^F\d+[SE]$/i.test(t) && source.date && source.signature; };
-    const eventWords = value => String(value || '').split(/[\s、，,;；/]+/).map(x => x.trim()).filter(x => x.length >= 2 && !['身体', '状态', '事情', '当前', '情况'].includes(x));
-    const similar = (old, item) => {
-        const a = old?.起始锚?.历日期, b = item?.起始锚?.历日期;
-        const sameDate = !!a && !!b && a.month === b.month && a.day === b.day;
-        const source = item?._sourceToken ? sourceMap?.get?.(item._sourceToken) : null;
-        const sameSource = !!source && Number(old?.起始锚?.楼层) === Number(source.floor);
-        const sameType = old?.类型 === item?.类型;
-        const people = union(old?.牵扯, item?.牵扯); const personOverlap = people.length < (old?.牵扯?.length || 0) + (item?.牵扯?.length || 0);
-        const words = eventWords(`${old?.事由} ${(old?.标签 || []).join(' ')}`); const incoming = eventWords(`${item?.事由} ${(item?.标签 || []).join(' ')}`);
-        return sameSource && sameDate && sameType && personOverlap && words.some(x => incoming.includes(x));
-    };
     const union = (a, b) => [...new Set([...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])].filter(Boolean))];
     const patchFor = (old, item) => {
         const patch = { 现状锚: { 楼层: captureFloor, 历日期: captureDate }, 牵扯: union(old?.牵扯, item?.牵扯), 标签: union(old?.标签, item?.标签) };
@@ -181,19 +151,21 @@ export function planLedgerCapture({ entries = [], candidates = [], sourceMap = n
     };
     for (const item of (Array.isArray(candidates) ? candidates : [])) {
         const candidateId = String(item?._targetId || item?._candidateId || '').trim();
-        const referenced = (entries || []).find(entry => entry?.id === candidateId);
-        if (referenced && !ledgerEntryWithinCutoff(referenced, Number.isInteger(captureFloor) ? captureFloor : Infinity)) continue;
-        const target = /^L\d+$/i.test(candidateId) ? byId.get(candidateId) : null;
-        if (target && trusted(item._sourceToken) && !patched.has(target.id)) { patches.push({ id: target.id, patch: patchFor(target, item) }); patched.add(target.id); continue; }
-        const gist = norm(item?.事由); if (!gist || seen.has(gist)) continue;
-        const exact = trusted(item._sourceToken) ? active.find(e => norm(e.事由) === gist && !patched.has(e.id)) : null;
-        if (exact) { patches.push({ id: exact.id, patch: patchFor(exact, item) }); patched.add(exact.id); seen.add(gist); continue; }
-        const fuzzy = trusted(item._sourceToken) ? active.find(e => !patched.has(e.id) && similar(e, item)) : null;
-        if (fuzzy) { patches.push({ id: fuzzy.id, patch: patchFor(fuzzy, item) }); patched.add(fuzzy.id); seen.add(gist); continue; }
-        if ((entries || []).some(e => norm(e?.事由) === gist)) { seen.add(gist); continue; }
-        // active 已在上面优先 patch；这里仅防止已了结/锁定/异常来源池换措辞重建。
-        if (trusted(item._sourceToken) && (entries || []).some(e => !active.includes(e) && similar(e, item))) { seen.add(gist); continue; }
-        additions.push({ ...item, 现状锚: { 楼层: captureFloor, 历日期: captureDate } }); seen.add(gist);
+        if (item._targetId || /^L\d+$/i.test(candidateId)) {
+            const target = byId.get(candidateId.toUpperCase());
+            if (target && trusted(item._sourceToken) && !patched.has(target.id)) {
+                patches.push({ id: target.id, patch: patchFor(target, item) });
+                patched.add(target.id);
+            }
+            continue;
+        }
+        // 历史截止点之后已有同一事项时，不把它重复登记回过去。
+        const later = entries.some(old => !ledgerEntryWithinCutoff(old, captureFloor ?? Infinity)
+            && norm(old.事由) === norm(item.事由) && old.类型 === item.类型
+            && (!old.牵扯?.length || !item.牵扯?.length || old.牵扯.some(name => item.牵扯.includes(name))));
+        if (later || !norm(item?.事由) || entries.some(old => sameLedgerEpisode(old, item))
+            || additions.some(old => sameLedgerEpisode(old, item))) continue;
+        additions.push({ ...item, 现状锚: { 楼层: captureFloor, 历日期: captureDate } });
     }
     return { additions, patches };
 }
@@ -291,7 +263,8 @@ const cleanCandidate = item => {
     return clean;
 };
 const sameCaptureTarget = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-function createPersistentLedgerCaptureController(options) {
+export function createLedgerCaptureController(options = {}) {
+    env = { ...env, ...options };
     let busy = false, progress = null, abortController = null;
     const state = () => options.captureState?.() || { initialized: false, checkpoint: null, ledgerRevision: '' };
     const current = (ctrl, _chatId, owner, travel, maxFloor) => abortController === ctrl && !ctrl.signal.aborted && !travel?.signal?.aborted
@@ -299,11 +272,6 @@ function createPersistentLedgerCaptureController(options) {
     const clear = ctrl => {
         if (abortController !== ctrl) return;
         busy = false; progress = null; abortController = null; env.setProgress?.(0, 0, ctrl);
-    };
-    const parse = raw => {
-        if (typeof options.parseCaptureDetailed === 'function') return options.parseCaptureDetailed(raw);
-        const records = options.parseCapture?.(raw) || [];
-        return { records, rejected: [], explicitNone: /^无[。.！!]?$/u.test(String(raw || '').trim()) };
     };
     const scopeFromSettings = records => {
         const requested = scopeSettings(env.settings?.());
@@ -336,8 +304,14 @@ function createPersistentLedgerCaptureController(options) {
         error.ledgerReason = reason;
         return error;
     };
-    const run = async (manual = false, travel = null) => {
-        const diagnostic = createGenerationDiagnosticScope('ledger-capture', { background: !manual });
+    const capture = async (manual, travel, diagnostic, applied) => {
+        // 首批设定和后续溯源可以分次落盘，进度暂停时仍须刷新已写入的部分。
+        const saveBatch = async (...args) => {
+            const result = await save(...args);
+            applied.added += result.added?.length || 0;
+            applied.patched += result.patched?.length || 0;
+            return result;
+        };
         if (busy) return { status: 'busy', reason: 'busy' };
         const liveCtx = env.context(), charKey = env.charKey?.(liveCtx);
         if (!charKey) return { status: 'skipped', reason: 'no-character', feedbackShown: false };
@@ -407,7 +381,7 @@ function createPersistentLedgerCaptureController(options) {
                 try { raw = await env.callApi(ctx, prompt, cfg, ctx.name1 || '用户', ctx.name2 || '角色', ctrl.signal, CAPTURE_CONTEXT_FLOORS, { ...(travel || {}), noAlmanac: true, ledgerCutoffFloor: captureFloor, ledgerSourceFloors: recentVisible, diagnosticModule: 'ledger-capture', diagnosticSink: diagnostic.sink }); }
                 catch (error) { markLedgerError(error, { phase: 'capture-request' }); throw error; }
                 if (!current(ctrl, chatId, ownerSnapshot, travel, floorContext.floor)) return { status: 'cancelled', reason: 'source-stale-chat', stale: true };
-                const parsed = parse(raw);
+                const parsed = options.parseCaptureDetailed(raw);
                 if (!parsed.records.length && !parsed.explicitNone) throw rejectedError(diagnostic, 'capture-fields-unusable', 'parse');
                 if (parsed.explicitNone) {
                     const saved = await save({ initialized: true, checkpoint: null }, owner, persisted.ledgerRevision);
@@ -429,7 +403,7 @@ function createPersistentLedgerCaptureController(options) {
                     const validCandidates = normalized.filter(item => item._sourceToken === 'SET' || (recentMap.has(item._sourceToken) && item.起始锚?.历日期));
                     if (!validCandidates.length) throw rejectedError(diagnostic, 'capture-source-unmatched');
                     const plan = planLedgerCapture({ entries: env.listEntries?.({ includeClosed: true }) || [], candidates: validCandidates, sourceMap: recentMap, captureFloor, captureDate, norm: env.normGist });
-                    const result = await save({ additions: plan.additions.map(cleanCandidate), patches: plan.patches, initialized: true, checkpoint: null }, owner, persisted.ledgerRevision);
+                    const result = await saveBatch({ additions: plan.additions.map(cleanCandidate), patches: plan.patches, initialized: true, checkpoint: null }, owner, persisted.ledgerRevision);
                     lastCommitState = result?.commitState;
                     diagnostic.accepted({ phase: 'validation', reasonCode: plan.additions.length || plan.patches.length ? 'capture-valid' : 'capture-duplicate' }); reportSavedState(diagnostic, result, plan.additions.length || plan.patches.length ? 'capture-saved' : 'capture-duplicate-state');
                     return { status: plan.additions.length || plan.patches.length ? 'updated' : 'unchanged', reason: plan.additions.length || plan.patches.length ? undefined : 'duplicate', added: result.added?.length || 0, patched: result.patched?.length || 0, ignored: parsed.rejected.length + normalized.length - validCandidates.length, feedbackShown: false };
@@ -440,7 +414,7 @@ function createPersistentLedgerCaptureController(options) {
                 const scope = scopeFromSettings(allRecords);
                 const setPlan = planLedgerCapture({ entries: env.listEntries?.({ includeClosed: true }) || [], candidates: setItems, sourceMap: new Map(), captureFloor, captureDate, norm: env.normGist });
                 checkpoint = pending.length ? { version: 1, stage: 'provenance', chatId, charKey: String(charKey), owner: ownerSnapshot, target: fixedTarget, scope, nextBatchIndex: 0, candidates: pending, captureFloor, captureDate, ignored: parsed.rejected.length, ledgerRevision: '@after' } : null;
-                const result = await save({ additions: setPlan.additions.map(cleanCandidate), patches: setPlan.patches, initialized: true, checkpoint }, owner, persisted.ledgerRevision);
+                const result = await saveBatch({ additions: setPlan.additions.map(cleanCandidate), patches: setPlan.patches, initialized: true, checkpoint }, owner, persisted.ledgerRevision);
                 lastCommitState = result?.commitState;
                 if (!checkpoint) {
                     diagnostic.accepted({ phase: 'validation', reasonCode: 'capture-valid' }); reportSavedState(diagnostic, result, 'capture-saved');
@@ -450,7 +424,7 @@ function createPersistentLedgerCaptureController(options) {
             }
             historyRecords = recordsForScope(allRecords, checkpoint.scope);
             const batches = ledgerSourceBatches(historyRecords);
-            let addedTotal = 0, patchedTotal = 0, ignoredTotal = Number(checkpoint.ignored) || 0;
+            let ignoredTotal = Number(checkpoint.ignored) || 0;
             progress = { done: checkpoint.nextBatchIndex, total: batches.length }; env.setProgress?.(progress.done, progress.total, ctrl);
             for (let i = checkpoint.nextBatchIndex; i < batches.length && checkpoint?.candidates?.length; i++) {
                 if (!current(ctrl, chatId, ownerSnapshot, travel, floorContext.floor)) return { status: 'cancelled', reason: ctrl.signal.aborted ? 'aborted' : 'source-stale-chat', stale: !ctrl.signal.aborted };
@@ -467,7 +441,7 @@ function createPersistentLedgerCaptureController(options) {
                     raw = await env.callApi(ctx, buildProvenancePrompt(checkpoint.candidates, i + 1, batches.length), provenanceCfg, ctx.name1 || '用户', ctx.name2 || '角色', ctrl.signal, 0, { noAlmanac: true, ledgerCutoffFloor: captureFloor, ledgerSourceFloors: batch, temperature: 0.3, diagnosticModule: 'ledger-provenance', diagnosticSink: provenanceDiagnostic.sink });
                 } catch (error) { markLedgerError(error, { phase: 'source-provenance', batchNo: i + 1, batchTotal: batches.length }); throw error; }
                 if (!current(ctrl, chatId, ownerSnapshot, travel, floorContext.floor)) return { status: 'cancelled', reason: 'source-stale-chat', stale: true };
-                const parsed = parse(raw), hits = [];
+                const parsed = options.parseCaptureDetailed(raw), hits = [];
                 if (!parsed.explicitNone) {
                     for (const item of parsed.records) {
                         const candidateId = String(item._candidateId || '').replace(/[\[\]【】]/g, '').toUpperCase();
@@ -493,22 +467,42 @@ function createPersistentLedgerCaptureController(options) {
                 const plan = planLedgerCapture({ entries: env.listEntries?.({ includeClosed: true }) || [], candidates: resolved, sourceMap: batchMap, captureFloor: checkpoint.captureFloor, captureDate: checkpoint.captureDate, norm: env.normGist });
                 const nextCandidates = checkpoint.candidates.filter(item => !resolvedIds.has(item._candidateId));
                 const nextCheckpoint = nextCandidates.length ? { ...checkpoint, nextBatchIndex: i + 1, candidates: nextCandidates, ignored: ignoredTotal, ledgerRevision: '@after' } : null;
-                const result = await save({ additions: plan.additions.map(cleanCandidate), patches: plan.patches, initialized: true, checkpoint: nextCheckpoint }, owner, beforeRevision);
+                const result = await saveBatch({ additions: plan.additions.map(cleanCandidate), patches: plan.patches, initialized: true, checkpoint: nextCheckpoint }, owner, beforeRevision);
                 lastCommitState = result?.commitState;
-                addedTotal += result.added?.length || 0; patchedTotal += result.patched?.length || 0;
                 checkpoint = nextCheckpoint ? state().checkpoint : null;
                 provenanceDiagnostic.accepted({ phase: 'validation', reasonCode: parsed.explicitNone ? 'provenance-explicit-none' : 'provenance-valid' }); reportSavedState(provenanceDiagnostic, result, plan.additions.length || plan.patches.length ? 'provenance-saved' : 'provenance-checkpoint-saved');
                 progress = { done: i + 1, total: batches.length }; env.setProgress?.(progress.done, progress.total, ctrl);
             }
             if (checkpoint?.candidates?.length) return { status: 'needs-confirmation', reason: 'provenance-range-exhausted', pending: checkpoint.candidates.length, done: checkpoint.nextBatchIndex, totalBatches: batches.length, ignored: ignoredTotal, feedbackShown: false };
             diagnostic.accepted({ phase: 'validation', reasonCode: 'capture-valid' }); reportSavedState(diagnostic, { commitState: lastCommitState }, 'capture-saved');
-            return { status: addedTotal || patchedTotal ? 'updated' : 'unchanged', reason: addedTotal || patchedTotal ? undefined : 'duplicate', added: addedTotal, patched: patchedTotal, ignored: ignoredTotal, feedbackShown: false };
+            const changed = applied.added || applied.patched;
+            return { status: changed ? 'updated' : 'unchanged', reason: changed ? undefined : 'duplicate', ...applied, ignored: ignoredTotal, feedbackShown: false };
         } catch (error) {
             if (error?.name === 'AbortError' || ctrl.signal.aborted || travel?.signal?.aborted) return { status: 'cancelled', reason: 'aborted', error };
             if (!sameLedgerOwner(ownerSnapshot, ledgerOwnerIdentity(ledgerContextThroughFloor(env.context(), floorContext.floor)))) return { status: 'cancelled', reason: 'source-stale-chat', stale: true, error };
             markLedgerError(error, { phase: error?.ledgerPhase || error?.phase || 'capture-request' });
             return { status: 'failed', reason: error?.ledgerReason || error?.ledgerPhase || error?.phase || 'api-failed', error, feedbackShown: false };
         } finally { clear(ctrl); removeBridge(); }
+    };
+    const run = async (manual = false, travel = null) => {
+        const diagnostic = createGenerationDiagnosticScope('ledger-capture', { background: !manual });
+        const applied = { added: 0, patched: 0 };
+        const result = await capture(manual, travel, diagnostic, applied);
+        if (!applied.added && !applied.patched) return result;
+        Object.assign(result, applied);
+        // 业务已经本地应用，界面异常不能触发二次标注。
+        for (const [effect, reasonCode] of [
+            [() => env.refresh?.(), 'capture-refresh-failed'],
+            [() => env.refreshInline?.(true), 'capture-inline-refresh-failed'],
+        ]) {
+            const ui = await runGenerationUiEffect(effect, { diagnostic, reasonCode });
+            if (!ui.ok) result.uiError ||= ui.error;
+        }
+        if (result.uiError) {
+            result.feedbackShown = true;
+            try { env.toast?.(UI_REFRESH_FAILURE_TEXT, null, true); } catch {}
+        }
+        return result;
     };
     const prepareAbandon = () => {
         const persisted = state();
@@ -546,288 +540,3 @@ function createPersistentLedgerCaptureController(options) {
     };
     return { run, prepareAbandon, abandon, abort(reason = 'manual-abort') { abortController?.abort(reason); }, reset(reason = 'reset') { abortController?.abort(reason); busy = false; progress = null; abortController = null; }, get isBusy() { return busy; }, get progress() { return progress; }, get abortController() { return abortController; }, get status() { return state(); } };
 }
-export function createLedgerCaptureController(options = {}) {
-    env = { ...env, ...options };
-    if (typeof options.captureState === 'function' && typeof options.applyAtomic === 'function') return createPersistentLedgerCaptureController(options);
-    let busy = false;
-    let progress = null;
-    let abortController = null;
-    let provenanceCheckpoint = null;
-    const isCurrent = (ctrl, chatId, travel) => abortController === ctrl && !ctrl.signal.aborted && !travel?.signal?.aborted && env.context().chatId === chatId;
-    const ledgerBaselineEmpty = () => (env.listEntries?.({ includeClosed: true }) || []).length === 0;
-    const sameTarget = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-    const progressCheckpointStable = checkpoint => {
-        if (!checkpoint || !ledgerBaselineEmpty()) return false;
-        const ctx = env.context();
-        if (String(env.charKey?.(ctx) || '') !== checkpoint.charKey) return false;
-        return sameLedgerOwner(checkpoint.ownerSnapshot, ledgerOwnerIdentity(ledgerContextThroughFloor(ctx, checkpoint.floorContext?.floor ?? Infinity))) && ledgerRecordCollectionStable(checkpoint.allRecords, checkpoint.chatId, null, checkpoint.floorContext?.floor ?? Infinity);
-    };
-    const completedCheckpointStable = (checkpoint, { requireBaseline = true } = {}) => {
-        if (!checkpoint || checkpoint.phase !== 'pending-commit' || (requireBaseline && !ledgerBaselineEmpty())) return false;
-        const ctx = env.context();
-        if (ctx.chatId !== checkpoint.chatId || String(env.charKey?.(ctx) || '') !== checkpoint.charKey) return false;
-        if (String(ctx.name1 || '用户') !== checkpoint.userName || String(ctx.name2 || '角色') !== checkpoint.charName) return false;
-        if (!sameTarget(env.target?.(), checkpoint.fixedTarget) || !ledgerRecordsStable(checkpoint.sourceRecords, checkpoint.chatId)) return false;
-        const selectedMap = ledgerSourceMap((checkpoint.sourceRecords || []).flatMap(record => record.sources || []));
-        return (checkpoint.picked || []).every(item => {
-            const token = String(item?._sourceToken || '').trim().toUpperCase();
-            if (item?._provenanceInvalid && !token) return false;
-            return !token || token === 'SET' || (!!selectedMap.get(token) && !!ledgerSourceAnchor(token, selectedMap));
-        });
-    };
-    const checkpointStable = checkpoint => checkpoint?.phase === 'pending-commit' ? completedCheckpointStable(checkpoint) : progressCheckpointStable(checkpoint);
-    const selectedSourceRecords = (picked, records) => {
-        const tokens = new Set((picked || []).map(item => String(item?._sourceToken || '').trim().toUpperCase()).filter(token => /^F\d+[SE]$/.test(token)));
-        return (records || []).map(record => ({ ...record, sources: (record.sources || []).filter(source => tokens.has(String(source.token || '').toUpperCase())) })).filter(record => record.sources.length);
-    };
-    const makeCheckpoint = (phase, values) => ({ phase, ...values });
-    const inspectCheckpoint = () => {
-        if (!provenanceCheckpoint) return { checkpoint: null, invalidCompleted: false };
-        if (checkpointStable(provenanceCheckpoint)) return { checkpoint: provenanceCheckpoint, invalidCompleted: false };
-        const invalidCompleted = provenanceCheckpoint.phase === 'pending-commit';
-        provenanceCheckpoint = null;
-        return { checkpoint: null, invalidCompleted };
-    };
-    const clear = ctrl => {
-        if (abortController !== ctrl) return false;
-        busy = false; progress = null; abortController = null;
-        env.setProgress?.(0, 0, ctrl);
-        return true;
-    };
-    const run = async (manual = false, travel = null) => {
-        const diagnostic = createGenerationDiagnosticScope('ledger-capture', { background: !manual });
-        let generationCommitted = false;
-        const markCommitted = options => { if (options?.commitState === 'local-applied') diagnostic.locallyApplied(options); else if (options?.commitState === 'confirmed') diagnostic.committed(options); generationCommitted = true; };
-        if (busy) return { status: 'busy', reason: 'busy' };
-        const liveCtx = env.context();
-        const charKey = env.charKey?.(liveCtx);
-        if (!charKey) { if (manual) env.toast?.('当前没有角色卡，无法标注', null, true); return { status: 'skipped', reason: 'no-character', feedbackShown: manual }; }
-        const inspected = inspectCheckpoint();
-        const checkpoint = inspected.checkpoint;
-        const floorContext = checkpoint?.floorContext ?? ledgerFloorDateContext();
-        const targetDate = checkpoint?.targetDate ?? env.validDate?.(travel?.targetDate, env.calendar?.());
-        const captureDate = checkpoint?.captureDate ?? (targetDate || floorContext.date);
-        if (floorContext.floor == null || !captureDate) {
-            if (manual) env.toast?.(floorContext.floor == null ? '继续对话后，刻度会从前一条 AI 正文开始标注。' : '前一条及更早正文还没有明确日期，刻度暂时等待。');
-            return { status: 'skipped', reason: floorContext.floor == null ? 'no-confirmed-floor' : 'no-confirmed-date', feedbackShown: manual };
-        }
-        const ctx = ledgerContextThroughFloor(liveCtx, floorContext.floor);
-        if (checkpoint?.diagnosticRequestId) diagnostic.sink({ requestId: checkpoint.diagnosticRequestId });
-        if (inspected.invalidCompleted) {
-            const result = { status: 'failed', reason: 'pending-commit-invalid', feedbackShown: false };
-            if (!manual) { env.toast?.('已保留的刻度结果无法安全提交：聊天、角色、刻度池或来源正文已经变化；本次没有写入，也没有重跑 API。', null, true); result.feedbackShown = true; }
-            return result;
-        }
-        if (checkpoint && !manual) {
-            if (checkpoint.phase === 'pending-commit') {
-                env.toast?.('刻度溯源已全部完成，结果已保留但尚未写入；请再次点「立即标注」安全提交，不会重跑 API。');
-                return { status: 'pending-commit', reason: 'completed-pending-commit', totalBatches: checkpoint.provenanceBatches.length, feedbackShown: true };
-            }
-            env.toast?.(`刻度来源溯源进度已保留（下一批 ${checkpoint.nextBatchIndex + 1}/${checkpoint.provenanceBatches.length}），请点「立即标注」继续。`);
-            return { status: 'needs-confirmation', reason: 'provenance-resume-manual', feedbackShown: true };
-        }
-        const cfg = env.config?.();
-        if (!checkpoint && (!cfg?.url || !cfg?.key)) { if (manual) env.toast?.('请先在设置中填写 API', null, true); return { status: 'failed', reason: 'no-api', error: Object.assign(new Error('未配置 API'), { diagnosticCode: 'config-missing' }), feedbackShown: manual }; }
-        const fixedTarget = checkpoint?.fixedTarget ?? env.target?.();
-        const chatId = checkpoint?.chatId ?? ctx.chatId;
-        const ownerSnapshot = checkpoint?.ownerSnapshot ?? ledgerOwnerIdentity(ctx);
-        const ctrl = new AbortController(); abortController = ctrl; busy = true;
-        const cancellation = (reason = 'cancelled') => {
-            const ownerCurrent = sameLedgerOwner(ownerSnapshot, ledgerOwnerIdentity(ledgerContextThroughFloor(env.context(), floorContext.floor)));
-            const stale = abortController !== ctrl || !ownerCurrent;
-            if (checkpoint && (stale || ctrl.signal.aborted || travel?.signal?.aborted)) provenanceCheckpoint = null;
-            return { status: 'cancelled', reason: stale ? 'source-stale-chat' : reason, ...(stale ? { stale: true } : {}) };
-        };
-        const removeBridge = env.bridge?.(travel?.signal, ctrl) || (() => {});
-        try {
-            const userName = checkpoint?.userName ?? (ctx.name1 || '用户'), charName = checkpoint?.charName ?? (ctx.name2 || '角色');
-            const isFirst = checkpoint ? true : ledgerBaselineEmpty();
-            const captureFloor = floorContext.floor;
-            const recentRecords = checkpoint?.recentRecords ?? ledgerAiFloorRecords(CAPTURE_FLOORS, captureFloor);
-            const recentSources = recentRecords.flatMap(record => record.sources);
-            const recentSourceMap = ledgerSourceMap(recentSources);
-            const allRecords = checkpoint?.allRecords ?? (isFirst ? ledgerAiFloorRecords(null, captureFloor) : null);
-            const aiFloorCount = allRecords?.length || 0;
-            const historical = isFirst && aiFloorCount > CAPTURE_FLOORS;
-            const provenanceBatches = checkpoint?.provenanceBatches ?? (historical ? ledgerSourceBatches(allRecords) : []);
-            if (historical && !checkpoint) {
-                if (!manual) { clear(ctrl); env.toast?.(`历史较长（${aiFloorCount} 个 AI 楼），自动捕获不会静默启动多批溯源；请点「立即标注」并确认。`); return { status: 'needs-confirmation', reason: 'historical-confirmation', feedbackShown: true }; }
-                const ok = await env.confirm?.({ title: '确认完整溯源刻度', body: `当前 ledger 为空，共 ${aiFloorCount} 个 AI 楼。将先提取清单，再按每批最多 ${CAPTURE_FLOORS} 个 AI 回复溯源，最多调用 ${1 + provenanceBatches.length} 次（1 次清单 + ${provenanceBatches.length} 批）。找到全部来源后会提前结束；过程会增加 API 消耗和等待时间，可随时中止；确认后统一落库。`, note: '取消不会发起请求，也不会写入任何刻度。', confirmText: '开始溯源', cancelText: '取消' });
-                if (!ok) { clear(ctrl); return { status: 'cancelled', reason: 'confirmation-cancelled' }; }
-                if (!isCurrent(ctrl, chatId, travel)) return cancellation(ctrl.signal.aborted || travel?.signal?.aborted ? 'aborted' : 'cancelled');
-            }
-            let picked = checkpoint?.picked || null;
-            if (!picked) {
-                const prompt = env.appendTravel?.(buildCapturePrompt(isFirst), travel) || buildCapturePrompt(isFirst);
-                const captureOpts = { ...(travel || {}), noAlmanac: true, ledgerCutoffFloor: captureFloor, diagnosticModule: 'ledger-capture', diagnosticSink: diagnostic.sink };
-                // 最终常规请求只喂最近 3 个可见 AI 楼；内部 6 楼记录仍完整保留给来源锚、稳定性与溯源批处理。
-                const recentVisibleRecords = ledgerAiFloorRecords(null, captureFloor).filter(record => {
-                    const message = ctx.chat?.[record.floor];
-                    return !message?.is_user && !message?.is_system && ledgerNarrativeMessage(message);
-                });
-                if (recentVisibleRecords.length) captureOpts.ledgerSourceFloors = recentVisibleRecords.slice(-CAPTURE_CONTEXT_FLOORS);
-                let raw;
-                try { raw = await env.callApi(ctx, prompt, cfg, userName, charName, ctrl.signal, CAPTURE_CONTEXT_FLOORS, captureOpts); }
-                catch (error) { markLedgerError(error, { phase: 'capture-request' }); throw error; }
-                if (!isCurrent(ctrl, chatId, travel)) return cancellation(ctrl.signal.aborted || travel?.signal?.aborted ? 'aborted' : 'cancelled');
-                picked = env.parseCapture?.(raw) || [];
-                if (!picked.length) {
-                    if (/^无[。.！!]?$/u.test(String(raw || '').trim())) { diagnostic.accepted({ phase: 'validation', reasonCode: 'capture-explicit-none' }); if (manual) await runGenerationUiEffect(() => env.toast?.('未发现可登记的新事件'), { diagnostic, reasonCode: 'capture-toast-failed' }); return { status: 'unchanged', reason: 'no-new-event', feedbackShown: manual }; }
-                    throw diagnostic.rejected(makeDiagnosticError('parse', { phase: 'parse' }), { phase: 'parse', reasonCode: 'capture-format-unrecognized' });
-                }
-                picked.forEach((item, index) => { item._candidateId = `C${index + 1}`; });
-            }
-            let sourceList = recentSources, sourceMap = recentSourceMap, recordsForCommit = recentRecords;
-            if (historical) {
-                sourceList = allRecords.flatMap(record => record.sources); sourceMap = ledgerSourceMap(sourceList); recordsForCommit = allRecords;
-                const candidates = picked.filter(item => String(item._sourceToken || '').trim() !== 'SET');
-                if (!checkpoint) candidates.forEach(item => { item._sourceToken = ''; delete item._provenanceInvalid; });
-                const sourceTravel = checkpoint?.sourceTravel || (() => { const value = { ...(travel || {}) }; delete value.signal; return value; })();
-                const startBatchIndex = checkpoint?.nextBatchIndex || 0;
-                progress = { done: startBatchIndex, total: provenanceBatches.length }; env.setProgress?.(startBatchIndex, provenanceBatches.length, ctrl);
-                for (let i = startBatchIndex; i < provenanceBatches.length; i++) {
-                    if (!isCurrent(ctrl, chatId, travel)) return cancellation(ctrl.signal.aborted || travel?.signal?.aborted ? 'aborted' : 'cancelled');
-                    if (!ledgerBaselineEmpty()) { provenanceCheckpoint = null; return { status: 'cancelled', reason: 'ledger-baseline-changed', stale: true }; }
-                    const unresolved = candidates.filter(item => !String(item._sourceToken || '').trim());
-                    if (!unresolved.length) break;
-                    const batch = provenanceBatches[i];
-                    const provenanceDiagnostic = createGenerationDiagnosticScope('ledger-provenance', { background: !manual });
-                    const retainProvenanceProgress = () => {
-                        const checkpointCurrent = abortController === ctrl && !ctrl.signal.aborted && !travel?.signal?.aborted && env.context().chatId === chatId && ledgerBaselineEmpty() && ledgerRecordCollectionStable(allRecords, chatId, null, captureFloor) && sameLedgerOwner(ownerSnapshot, ledgerOwnerIdentity(ledgerContextThroughFloor(env.context(), captureFloor)));
-                        if (checkpointCurrent) provenanceCheckpoint = makeCheckpoint('provenance', { chatId, charKey: String(charKey), ownerSnapshot, fixedTarget, userName, charName, targetDate, floorContext, captureDate, recentRecords, allRecords, provenanceBatches, picked, sourceTravel, nextBatchIndex: i, diagnosticRequestId: diagnostic.metadata().requestId });
-                        else provenanceCheckpoint = null;
-                    };
-                    let result;
-                    try {
-                        const provenanceCfg = env.provenanceConfig?.() || cfg;
-                        if (!provenanceCfg?.url || !provenanceCfg?.key) throw Object.assign(new Error('未配置 API'), { diagnosticCode: 'config-missing' });
-                        result = await env.callApi(ctx, buildProvenancePrompt(unresolved, i + 1, provenanceBatches.length), provenanceCfg, userName, charName, ctrl.signal, 0, { ...sourceTravel, noAlmanac: true, ledgerCutoffFloor: captureFloor, ledgerSourceFloors: batch, temperature: 0.3, diagnosticModule: 'ledger-provenance', diagnosticSink: provenanceDiagnostic.sink });
-                    }
-                    catch (error) {
-                        markLedgerError(error, { phase: 'source-provenance', batchNo: i + 1, batchTotal: provenanceBatches.length });
-                        retainProvenanceProgress();
-                        throw error;
-                    }
-                    if (!isCurrent(ctrl, chatId, travel)) return cancellation(ctrl.signal.aborted || travel?.signal?.aborted ? 'aborted' : 'cancelled');
-                    if (/^无[。.！!]?$/u.test(String(result || '').trim())) {
-                        provenanceDiagnostic.accepted({ phase: 'validation', reasonCode: 'provenance-explicit-none' });
-                        if (checkpoint) provenanceCheckpoint = { ...checkpoint, picked, nextBatchIndex: i + 1 };
-                        progress = { done: i + 1, total: provenanceBatches.length }; env.setProgress?.(i + 1, provenanceBatches.length, ctrl);
-                        continue;
-                    }
-                    const found = env.parseCapture?.(result) || [];
-                    if (!found.length) {
-                        const error = provenanceDiagnostic.rejected(makeDiagnosticError('parse', { phase: 'parse' }), { phase: 'parse', reasonCode: 'provenance-format-unrecognized' });
-                        markLedgerError(error, { phase: 'source-provenance', batchNo: i + 1, batchTotal: provenanceBatches.length }); retainProvenanceProgress(); throw error;
-                    }
-                    const batchMap = ledgerSourceMap(batch.flatMap(record => record.sources)), hits = [];
-                    for (const item of found) {
-                        const candidate = candidates.find(x => x._candidateId === item._candidateId && !String(x._sourceToken || '').trim());
-                        const token = selectLedgerProvenanceToken(item._sourceToken, batchMap);
-                        if (candidate && ledgerSourceAnchor(token, batchMap)) hits.push({ candidate, token, source: batchMap.get(token) });
-                        // 坏来源行只丢本行；合法候选仍可继续落地。来源 token 仍须通过 batchMap 验证。
-                    }
-                    if (!hits.length) {
-                        const error = provenanceDiagnostic.rejected(makeDiagnosticError('invalid-fields', { phase: 'validation' }), { phase: 'validation', reasonCode: 'provenance-fields-invalid' });
-                        markLedgerError(error, { phase: 'source-provenance', batchNo: i + 1, batchTotal: provenanceBatches.length }); retainProvenanceProgress(); throw error;
-                    }
-                    hits.sort((a, b) => a.source.floor - b.source.floor || Number(!a.token.endsWith('S')) - Number(!b.token.endsWith('S')));
-                    hits.forEach(hit => { if (!String(hit.candidate._sourceToken || '').trim()) hit.candidate._sourceToken = hit.token; });
-                    provenanceDiagnostic.accepted({ phase: 'validation', reasonCode: 'provenance-valid' });
-                    if (checkpoint) provenanceCheckpoint = { ...checkpoint, picked, nextBatchIndex: i + 1 };
-                    progress = { done: i + 1, total: provenanceBatches.length }; env.setProgress?.(i + 1, provenanceBatches.length, ctrl);
-                }
-                if (!ledgerBaselineEmpty()) { provenanceCheckpoint = null; return { status: 'cancelled', reason: 'ledger-baseline-changed', stale: true }; }
-                const unresolvedCandidates = candidates.filter(item => !String(item._sourceToken || '').trim());
-                if (unresolvedCandidates.length) {
-                    const unresolved = new Set(unresolvedCandidates);
-                    picked = picked.filter(item => !unresolved.has(item));
-                }
-                if (!picked.some(item => String(item._sourceToken || '').trim() === 'SET' || /^F\d+[SE]$/.test(String(item._sourceToken || '').trim().toUpperCase()))) {
-                    provenanceCheckpoint = null;
-                    return { status: 'failed', reason: 'completed-source-invalid', totalBatches: provenanceBatches.length, feedbackShown: false };
-                }
-                provenanceCheckpoint = makeCheckpoint('pending-commit', { chatId, charKey: String(charKey), ownerSnapshot, fixedTarget, userName, charName, targetDate, floorContext, captureDate, recentRecords, allRecords, provenanceBatches, picked, sourceTravel, nextBatchIndex: provenanceBatches.length, sourceRecords: selectedSourceRecords(picked, allRecords), diagnosticRequestId: diagnostic.metadata().requestId });
-            }
-            const entries = env.listEntries?.({ includeClosed: true }) || [];
-            const candidates = picked.map(item => ({ ...item, 起始锚: resolveLedgerStartAnchor(item, sourceMap, sourceList) }));
-            const capturePlan = planLedgerCapture({ entries, candidates, sourceMap, captureFloor, captureDate, norm: env.normGist || (value => String(value || '').replace(/\s+/g, '')) });
-            if (!capturePlan.additions.length && !capturePlan.patches.length) { diagnostic.accepted({ phase: 'validation', reasonCode: 'capture-duplicate' }); provenanceCheckpoint = null; if (manual) await runGenerationUiEffect(() => env.toast?.('没有新事件（都已在刻度上）'), { diagnostic, reasonCode: 'capture-toast-failed' }); return { status: 'unchanged', reason: 'duplicate', feedbackShown: manual }; }
-            if (!isCurrent(ctrl, chatId, travel)) return cancellation(ctrl.signal.aborted || travel?.signal?.aborted ? 'aborted' : 'cancelled');
-            const completedRetry = checkpoint?.phase === 'pending-commit';
-            const commitRecordLimit = historical ? null : CAPTURE_FLOORS;
-            const commitSnapshotStable = completedRetry ? completedCheckpointStable(checkpoint) : ledgerRecordCollectionStable(recordsForCommit, chatId, commitRecordLimit, captureFloor);
-            if (!commitSnapshotStable) {
-                if (historical && !completedRetry && completedCheckpointStable(provenanceCheckpoint)) return { status: 'pending-commit', reason: 'completed-stale-pending-commit', totalBatches: provenanceBatches.length, feedbackShown: false };
-                const completedSourceInvalid = historical && !completedRetry && provenanceCheckpoint?.phase === 'pending-commit' && !ledgerRecordsStable(provenanceCheckpoint.sourceRecords, chatId);
-                if (completedSourceInvalid) {
-                    provenanceCheckpoint = null;
-                    return { status: 'failed', reason: 'completed-source-invalid', totalBatches: provenanceBatches.length, feedbackShown: false };
-                }
-                provenanceCheckpoint = null;
-                return { status: 'cancelled', reason: 'source-stale-chat', stale: true };
-            }
-            const cleanAdditions = capturePlan.additions.map(plan => { const clean = { ...plan }; delete clean._sourceToken; delete clean._candidateId; delete clean._provenanceInvalid; return clean; });
-            // baseline 在进入事务前单独验证；事务内存 staging 后 ledger 已非空，owner guard 不能把本次新增误判成外部改动。
-            // 并发 metadata 变更仍由固定目标 saver 的 integrity + owned-path test 拒绝。
-            const owner = { chatId, target: fixedTarget, guard: () => isCurrent(ctrl, chatId, travel) && (completedRetry ? completedCheckpointStable(checkpoint, { requireBaseline: false }) : (ledgerRecordCollectionStable(recordsForCommit, chatId, commitRecordLimit, captureFloor) && sameLedgerOwner(ownerSnapshot, ledgerOwnerIdentity(ledgerContextThroughFloor(env.context(), captureFloor))))) };
-            diagnostic.accepted({ phase: 'validation', reasonCode: 'capture-valid' });
-            let result;
-            try { result = env.applyAtomic ? await env.applyAtomic({ additions: cleanAdditions, patches: capturePlan.patches }, owner) : { added: await env.addAtomic?.(cleanAdditions) || [], patched: [] }; }
-            catch (error) {
-                const savePhase = error?.phase || 'capture-save-failed';
-                const status = Number(error?.saveResult?.status);
-                const saveError = makeDiagnosticError('save', { phase: savePhase, ...(Number.isInteger(status) ? { status } : {}) });
-                if (error?.saveResult) saveError.saveResult = error.saveResult;
-                markLedgerError(saveError, { phase: savePhase });
-                throw diagnostic.rejected(saveError, { phase: 'save', reasonCode: savePhase });
-            }
-            const added = result?.added || [];
-            if (!isCurrent(ctrl, chatId, travel)) return cancellation(ctrl.signal.aborted || travel?.signal?.aborted ? 'aborted' : 'cancelled');
-            if (!added.length && !(result?.patched || []).length) { provenanceCheckpoint = null; if (manual) await runGenerationUiEffect(() => env.toast?.('没有新事件（都已在刻度上）'), { diagnostic, reasonCode: 'capture-toast-failed' }); return { status: 'unchanged', reason: 'duplicate', feedbackShown: manual }; }
-            provenanceCheckpoint = null;
-            markCommitted({ reasonCode: 'capture-saved', commitState: result?.commitState });
-            let uiError = null;
-            const runUi = async (effect, reasonCode) => { const outcome = await runGenerationUiEffect(effect, { diagnostic, reasonCode }); if (!outcome.ok) uiError ||= outcome.error; };
-            if (manual || env.settings?.()?.notifyMode === 'full') await runUi(() => env.toast?.(`刻度标注 ${added.length} 条、更新 ${(result?.patched || []).length} 条${added.length ? `：${added.map(e => e.事由).join('、')}` : ''} · 请注意查看`), 'capture-toast-failed');
-            await runUi(() => env.refresh?.(), 'capture-refresh-failed');
-            await runUi(() => env.refreshInline?.(true), 'capture-inline-refresh-failed');
-            await runUi(() => env.render?.(), 'capture-render-failed');
-            if (uiError) { try { env.toast?.(UI_REFRESH_FAILURE_TEXT, null, true); } catch {} }
-            return { status: 'updated', added: added.length, patched: (result?.patched || []).length, feedbackShown: Boolean(uiError || manual || env.settings?.()?.notifyMode === 'full'), ...(uiError ? { uiError } : {}) };
-        } catch (err) {
-            const ownerCurrent = sameLedgerOwner(ownerSnapshot, ledgerOwnerIdentity(ledgerContextThroughFloor(env.context(), floorContext.floor)));
-            if (err?.name !== 'AbortError' && !travel?.signal?.aborted) diagnostic.rejected(err, { phase: err?.phase || 'prepare', reasonCode: err?.phase || err?.diagnosticCode || 'capture-failed' });
-            if (err?.ledgerPhase === 'rollback-save-failed' || err?.phase === 'rollback-save-failed') {
-                logLedgerFailure(err, { ledgerPhase: 'rollback-save-failed' });
-                if (ownerCurrent) env.toast?.('刻度保存后状态已过期，且回滚失败，请检查当前聊天数据', null, true);
-                return { status: 'failed', reason: 'rollback-save-failed', error: err, feedbackShown: ownerCurrent };
-            }
-            if (String(err?.phase || '').startsWith('capture-stale-chat')) return { status: 'cancelled', stale: true };
-            if (abortController !== ctrl || !ownerCurrent) return { status: 'cancelled', reason: 'source-stale-chat', stale: true, error: err };
-            if (err?.name === 'AbortError' || travel?.signal?.aborted) return { status: 'cancelled', reason: 'aborted', error: err };
-            if (err?.phase === 'capture-state-invalid') { env.toast?.('标注保存后状态不一致，已撤销', null, true); return { status: 'failed', reason: 'capture-state-invalid', error: err, feedbackShown: true }; }
-            if (err?.phase === 'persistence-not-committed') { env.toast?.('保存未提交，已恢复本地状态', null, true); return { status: 'failed', reason: 'persistence-not-committed', error: err, feedbackShown: true }; }
-            if (err?.phase === 'persistence-unknown') { env.toast?.('刻度持久状态无法确认，已恢复本地状态', null, true); return { status: 'failed', reason: 'persistence-unknown', error: err, feedbackShown: true }; }
-            if (err?.spDisabled) return { status: 'skipped', reason: 'spDisabled' };
-            markLedgerError(err, { phase: err?.ledgerPhase || 'capture-request' });
-            logLedgerFailure(err, { phase: err?.ledgerPhase || 'capture-request', batchNo: err?.ledgerBatchNo, batchTotal: err?.ledgerBatchTotal });
-            const manualFailure = manual || env.settings?.()?.notifyMode === 'full';
-            const resumable = err?.ledgerPhase === 'source-provenance' && progressCheckpointStable(provenanceCheckpoint);
-            if (manualFailure) { const detail = err?.diagnosticCode === 'parse' ? `刻度标注失败：${diagnosticMessage(err)}` : ledgerFailureText('刻度标注失败', err, { phase: err?.ledgerPhase || 'capture-request', batchNo: err?.ledgerBatchNo, batchTotal: err?.ledgerBatchTotal }); env.toast?.(`${detail}${resumable ? '；进度已保留，再次标注将从本批继续' : ''}`, null, true); }
-            return { status: 'failed', reason: err?.ledgerPhase || err?.phase || 'api-failed', error: err, feedbackShown: manualFailure };
-        } finally {
-            if (generationCommitted) {
-                await runGenerationUiEffect(() => clear(ctrl), { diagnostic, reasonCode: 'capture-cleanup-failed', reportDisplayed: false });
-                await runGenerationUiEffect(() => removeBridge(), { diagnostic, reasonCode: 'capture-cleanup-failed', reportDisplayed: false });
-            } else { clear(ctrl); removeBridge(); }
-        }
-    };
-    return {
-        run,
-        abort(reason = 'manual-abort') { provenanceCheckpoint = null; abortController?.abort(reason); },
-        reset(reason = 'reset') { provenanceCheckpoint = null; abortController?.abort(reason); busy = false; progress = null; abortController = null; },
-        get isBusy() { return busy; }, get progress() { return progress; }, get abortController() { return abortController; },
-    };
-}
-import { ledgerFailureText, logLedgerFailure, markLedgerError } from './diagnostics.js';

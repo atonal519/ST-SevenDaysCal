@@ -51,11 +51,11 @@ export function builtinMonthTable(calendar, months) {
         ? months.map((month, i) => ({ ...month, days: BUILTIN_MONTH_DAYS[i] })) : months;
 }
 
-// 时间戳、锚点、点日程和楼层快照使用相同的故事年份范围。
-export function normalizeStoryYear(value, calendar) {
+// 剧情纪年独立于月表，内置和自定义历法共用五位年份。
+export function normalizeStoryYear(value) {
     if (typeof value !== 'number' && typeof value !== 'string' || typeof value === 'string' && !value.trim()) return null;
     const year = Number(value);
-    return Number.isInteger(year) && year >= 0 && year <= (isBuiltinCalendar(calendar) ? 9999 : 99999) ? year : null;
+    return Number.isInteger(year) && year >= 0 && year <= 99999 ? year : null;
 }
 
 const monthLengths = calendar => isBuiltinCalendar(calendar) ? BUILTIN_MONTH_DAYS : (calendar?.months ?? []).map(month => Number(month.days));
@@ -68,7 +68,7 @@ export function yearLength(calendar) {
 
 export function validateCalendarDate(date, calendar = null) {
     if (!date || !Number.isInteger(date.month) || !Number.isInteger(date.day) || date.month < 1 || date.day < 1) return false;
-    if (date.year != null && (!Number.isInteger(date.year) || normalizeStoryYear(date.year, calendar) == null)) return false;
+    if (date.year != null && (!Number.isInteger(date.year) || normalizeStoryYear(date.year) == null)) return false;
     return date.day <= daysInMonth(calendar, date.month);
 }
 
@@ -78,7 +78,7 @@ export function ordinalOf(date, calendar) {
 }
 
 export function dateFromOrdinal(ordinal, calendar, year = null) {
-    if (year != null && normalizeStoryYear(year, calendar) == null) return null;
+    if (year != null && normalizeStoryYear(year) == null) return null;
     if (!Number.isInteger(ordinal) || ordinal < 1) return null;
     let n = ordinal;
     for (const [i, days] of monthLengths(calendar).entries()) {
@@ -92,7 +92,7 @@ export function addCalendarDays(date, delta, calendar) {
     const start = ordinalOf(date, calendar); if (start == null || !Number.isInteger(delta)) return null;
     const total = yearLength(calendar);
     const turn = Math.floor((start - 1 + delta) / total);
-    if (turn && (date.year == null || !isBuiltinCalendar(calendar) && !calendar?.absoluteCycle && !Number.isInteger(calendar?.epochYear))) return null;
+    if (turn && date.year == null) return null;
     const ordinal = ((start - 1 + delta) % total + total) % total + 1;
     const year = date.year == null ? null : date.year + turn;
     return dateFromOrdinal(ordinal, calendar, year);
@@ -100,7 +100,7 @@ export function addCalendarDays(date, delta, calendar) {
 
 export function parseCalendarDate(text, calendar = null) {
     const m = /^(\d{4,5}|null)-(\d{1,2})-(\d{1,2})$/.exec(String(text || '').trim());
-    if (!m || (m[1].length === 5 && isBuiltinCalendar(calendar))) return null;
+    if (!m) return null;
     const date = calendarDate(m[1] === 'null' ? null : +m[1], +m[2], +m[3]);
     return validateCalendarDate(date, calendar) ? date : null;
 }

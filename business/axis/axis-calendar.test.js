@@ -16,7 +16,7 @@ const stubs = {
     '../../store.js': 'export let saved; export const set = v => { saved = v }, keyDesc = kind => kind, readStore = kind => kind === "caldesc" ? saved : null, writeStore = null, writeStoreConfirmed = null;',
     '../../runtime/settings.js': 'let templates; export const setTemplates = value => { templates = value }, getSettings = () => { if (!templates) throw Error("settings write path"); return { calendarTemplates: templates }; };',
     '../../../../../../script.js': 'export const saveSettingsDebounced = null;',
-    '../../../../../extensions.js': 'export const getContext = () => ({});',
+    '../../../../../extensions.js': 'export const chat = [], getContext = () => ({ chat });',
 };
 const stubUrl = key => 'data:text/javascript,' + encodeURIComponent(stubs[key]);
 const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
@@ -24,9 +24,19 @@ const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
     return nextResolve(specifier, context);
 } });
 const { DEFAULT_CAL, normalizeCalDesc, loadCalDesc, cloneCalDesc, validateCalendarDesc, loadCalendarTemplates,
-    almValidMonthDay, calMonthCount, calMonthDays, monthDayFromDayKey, normalizeAlmItem, almDateLabel, almItemCoversDoy } = await import(dataUrl).finally(() => hooks.deregister());
+    almDateFromChat, almValidMonthDay, calMonthCount, calMonthDays, monthDayFromDayKey, normalizeAlmItem, almDateLabel, almItemCoversDoy } = await import(dataUrl).finally(() => hooks.deregister());
 const { set } = await import(stubUrl('../../store.js'));
 const { setTemplates } = await import(stubUrl('../../runtime/settings.js'));
+
+test('没有锚点的跨日旧聊天按楼末日期回读纪年和星期', async () => {
+    const { chat } = await import(stubUrl('../../../../../extensions.js'));
+    bindStoryClock({ validMonthDay: almValidMonthDay });
+    chat.push({ mes: '<!-- SDC-start | date=重光三万一千二百年三月二十八日 | weekday=周二 | time=23:35 -->正文'
+        + '<!-- SDC-end | date=重光三万一千二百年三月二十九日 | weekday=周三 | time=01:25 -->' });
+    try {
+        assert.deepEqual(almDateFromChat(false, DEFAULT_CAL), { year: 31200, eraLabel: '重光', month: 3, day: 29, wd: 3 });
+    } finally { chat.pop(); }
+});
 
 function fixture(saved) {
     set(saved);
@@ -34,7 +44,7 @@ function fixture(saved) {
     const ctx = { chatId: 'A', chatMetadata: { 'sp-store': { version: 1, data } }, characterId: 0, characters: [{ avatar: 'a.png' }] };
     const settings = {};
     const repository = createChatAnchorRepository({
-        chatId: () => ctx.chatId, calendar: loadCalDesc,
+        chatId: () => ctx.chatId,
         write: record => { data['date-anchor-user'] = record; return true; },
     });
     let phoneReads = 0;
@@ -166,8 +176,8 @@ test('editing the default through calendar management retains display-only Grego
         assert.equal(clockDay('王国历1900年2月29日'), null);
         assert.equal(clockDay('王国历2000年2月29日'), null);
         assert.equal(clockDay('王国历2000年2月28日').year, 2000);
-        assert.equal(clockDay('王国历12345年2月15日'), null);
-        assert.equal(parseCalendar('StartDate: 12345-02-15', read().calendar).startDate, null);
+        assert.equal(clockDay('王国历12345年2月15日').year, 12345);
+        assert.equal(parseCalendar('StartDate: 12345-02-15', read().calendar).startDate.getFullYear(), 12345);
         repository.set(2, 29, 'detected', { year: 1900 });
         assert.equal(read().anchor, null);
         repository.set(2, 29, 'detected', { year: 2000 });

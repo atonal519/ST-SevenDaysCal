@@ -15,11 +15,17 @@ import { buildGenerationMemoryQuery } from '../runtime/generation-context.js';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = fs.readFileSync(path.join(repo, 'index.js'), 'utf8');
-function region(startMarker, endMarker) {
-    const start = source.indexOf(startMarker);
-    const end = source.indexOf(endMarker, start + startMarker.length);
+const worldInfo = fs.readFileSync(path.join(repo, 'business/memory/world-info-context.js'), 'utf8');
+const books = fs.readFileSync(path.join(repo, 'runtime/world-info-books.js'), 'utf8');
+const worldSettings = fs.readFileSync(path.join(repo, 'ui/world-info-settings.js'), 'utf8');
+function worldRegion(startMarker) {
+    return region(startMarker, 'return { worldInfoGlobalScanData, buildWorldInfoContext };', worldInfo);
+}
+function region(startMarker, endMarker, sourceText = source) {
+    const start = sourceText.indexOf(startMarker);
+    const end = sourceText.indexOf(endMarker, start + startMarker.length);
     assert.ok(start >= 0 && end > start, `production region found: ${startMarker}`);
-    return source.slice(start, end);
+    return sourceText.slice(start, end);
 }
 function evaluate(text, expression, sandbox = {}) { return vm.runInNewContext(`${text}\n${expression}`, sandbox); }
 
@@ -27,7 +33,7 @@ const memorySetup = region('function createQianQianJieGenerationSnapshot(', 'fun
 const indexHistory = region('function buildRecentGenerationHistory(ctx, historyLimit, opts = {}) {', 'function outlineWorldInfoTriggerText(history) {');
 const buildMessagesRegion = region('async function buildMessages(ctx, prompt, userName, charName, historyLimit = 3, opts = {}) {', '// ─── Inject');
 const externalReadRegion = region('async function _getMemTextRaw(opts = {}) {', '// 记忆源先按各自的召回规则选材');
-const worldInfoContextRegion = region('async function buildWorldInfoContext(ctx, { triggerText', "// Read Anima's summary layer");
+const worldInfoContextRegion = worldRegion('async function buildWorldInfoContext(ctx, { triggerText');
 
 function precheckHarness(result, { confirmed = true } = {}) {
     const titles = [];
@@ -215,7 +221,7 @@ test('official external success-empty stays empty, while Anima and 柏宝书 rea
 });
 
 test('worldbook read exceptions are reported while successful books remain injectable', async () => {
-    const getEntries = evaluate(region('async function getCharBookEntries(ctx, { includeExcluded = false } = {}) {', '// 近期聊天上下文补足'), 'getCharBookEntries', {
+    const getEntries = evaluate(region('async function getCharBookEntries(ctx, { includeExcluded = false } = {}) {', 'async function getAllWorldNames(', books), 'getCharBookEntries', {
         getLinkedWorldNames: () => ['坏书', '好书', '排除书'], getChatWorldNames: () => [], getGlobalWorldNames: () => [],
         getWiExcludeSet: () => new Set(['排除书']), hasWiExcluded: (name, excluded) => excluded.has(name),
     });
@@ -232,7 +238,7 @@ test('worldbook read exceptions are reported while successful books remain injec
     assert.equal(loaded.loadFailures[0].name, '坏书');
     assert.equal(loaded.loadFailures[1].name, '坏 persona');
 
-    const completeRegion = region('async function buildWorldInfoContext(ctx, { triggerText', '// Read Anima\'s summary layer');
+    const completeRegion = worldRegion('async function buildWorldInfoContext(ctx, { triggerText');
     const entries = loaded;
     const notices = [];
     const contextBuilder = evaluate(completeRegion, 'buildWorldInfoContext', {
@@ -265,7 +271,7 @@ test('Space worldbook directory lists readable headings while bodies still requi
     ];
     let reads = 0;
     let activation = new Set(['示例书::1']);
-    const build = evaluate(region('function worldInfoTitleSupplementAllows(', "// Read Anima's summary layer"), 'buildWorldInfoContext', {
+    const build = evaluate(worldRegion('function worldInfoTitleSupplementAllows('), 'buildWorldInfoContext', {
         WORLD_INFO_ALL_ROLES: /$a/, WORLD_INFO_GROUP_INFO_TOPIC: /$a/,
         WORLD_INFO_SCAN_BUDGET: 100,
         getCharBookEntries: async () => { reads++; return entries; },
@@ -309,7 +315,7 @@ function spaceWorldbookHarness(saved = []) {
     const entries = [mechanism, overview, other];
     const host = { chatId: 'space-a', name1: '用户', name2: '角色', chat: [], characters: [{ avatar: 'card.png' }], characterId: 0, userAvatar: 'persona.png' };
     const scans = []; const requests = []; let excluded = false; let selected = true;
-    const build = evaluate(region('function worldInfoMaxContext(', "// Read Anima's summary layer"), 'buildWorldInfoContext', {
+    const build = evaluate(worldRegion('function worldInfoMaxContext('), 'buildWorldInfoContext', {
         getContext: () => host, captureQianQianJieHostIdentity, pointRawToken,
         getCharBookEntries: async () => entries, getWiExcludeSet: () => new Set(excluded ? [source] : []),
         hasWiExcluded: (name, excludedBooks) => excludedBooks.has(name),
@@ -478,7 +484,7 @@ test('worldbook query without a trusted person roster keeps the original query',
 });
 
 test('世界书设置列表在全失败或部分失败时提示异常，并保留本次成功条目', async () => {
-    const renderRegion = region('async function renderWiList() {', 'function syncWiSelectAll() {');
+    const renderRegion = region('async function renderWiList() {', 'function syncWiSelectAll() {', worldSettings);
     for (const entries of [
         Object.assign([], { loadFailures: [{ name: '坏书', scope: 'char' }] }),
         Object.assign([{ key: '好书::1', scope: 'char', source: '好书', label: '已有条目', preview: '成功正文', content: '成功正文' }], { loadFailures: [{ name: '坏书', scope: 'chat' }] }),
@@ -588,4 +594,18 @@ test('QQJ empty-result fallback preserves explicit zero and nondefault recent-hi
         const messages = await build({ chat: Array.from({ length: 8 }, (_, i) => ({ is_user: false, mes: `剧情${i}` })), characters: {} }, '未知往事', '用户', '角色', limit, { memorySnapshot: { source: 'qianqianjie', status: 'read-required' } });
         assert.equal(messages.filter(message => message.role === 'assistant').length, limit);
     }
+});
+
+test('全程记忆保留早期摘要，历史召回使用调用方固定的正文', async () => {
+    const { createAnimaReader } = await import('../business/memory/anima.js');
+    const { getAnimaMemText: read } = createAnimaReader({
+        getSettings: () => ({ animaRecallCount: 1 }),
+        getContext: () => { throw new Error('不应重读当前聊天'); },
+        helper: () => ({
+            getChatWorldbookName: async () => 'book',
+            getWorldbook: async () => [{ content: '<a>早期旧事</a><b>最新剧情</b>', extra: { createdBy: 'anima_summary', history: [{ unique_id: 'a', batch_id: 1 }, { unique_id: 'b', batch_id: 2 }] } }],
+        }),
+    });
+    assert.equal(await read({ recentText: '早期旧事', maxFloor: 0 }), '早期旧事');
+    assert.equal(await read({ full: true }), '早期旧事\n\n最新剧情');
 });

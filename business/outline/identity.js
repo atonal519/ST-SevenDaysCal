@@ -11,7 +11,3 @@ function freezeKey(value, kind, chatId) {
     if (!chatId) return null;
     return Object.freeze({ ...(value || {}), kind, chatId });
 }
-
-export function sameOutlineIdentity(left, right) {
-    return !!left && !!right;
-}

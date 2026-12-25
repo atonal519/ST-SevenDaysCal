@@ -8,26 +8,26 @@ export function makeChatAnchor(chatId, month, day, source = 'explicit') {
     if (!String(chatId || '').trim() || !Number.isInteger(+month) || !Number.isInteger(+day)) return null;
     return { schemaVersion: DATE_ANCHOR_SCHEMA, chatId: String(chatId), month: +month, day: +day, source: source === 'auto' || source === 'detected' || source === 'calibration' ? source : 'explicit' };
 }
-export function normalizeChatAnchor(value, chatId, calendar = null) {
+export function normalizeChatAnchor(value, chatId) {
     if (!value || value.schemaVersion !== DATE_ANCHOR_SCHEMA || String(value.chatId) !== String(chatId || '')) return null;
     const a = value.anchor && typeof value.anchor === 'object' ? value.anchor : value;
     if (!Number.isInteger(+a.month) || !Number.isInteger(+a.day)) return null;
     const calibration = a.calibration && typeof a.calibration === 'object' && Number.isInteger(+a.calibration.weekday)
         ? { refMonth: a.calibration.refMonth != null && Number.isInteger(+a.calibration.refMonth) ? +a.calibration.refMonth : +a.month, refDay: a.calibration.refDay != null && Number.isInteger(+a.calibration.refDay) ? +a.calibration.refDay : +a.day, weekday: +a.calibration.weekday, floor: a.calibration.floor != null && Number.isInteger(+a.calibration.floor) ? +a.calibration.floor : null, sourceFloor: a.calibration.sourceFloor != null && Number.isInteger(+a.calibration.sourceFloor) ? +a.calibration.sourceFloor : null, swipe: a.calibration.swipe == null ? null : String(a.calibration.swipe) }
         : null;
-    const year = normalizeStoryYear(a.year, calendar);
+    const year = normalizeStoryYear(a.year);
     const eraLabel = typeof a.eraLabel === 'string' && a.eraLabel.trim() ? a.eraLabel.trim() : null;
     return { month: +a.month, day: +a.day, ...(year != null ? { year } : {}), ...(eraLabel ? { eraLabel } : {}), source: a.source || value.source || 'unknown', ...(calibration ? { calibration } : {}) };
 }
 export function unresolvedLegacyAnchor(identity = null) { return { status: 'unresolved', reason: 'legacy-global-anchor-needs-explicit-claim', identity }; }
 
-export function createChatAnchorRepository({ chatId, calendar, read, write, writeConfirmed, legacy = null, claimMarkerRead = null } = {}) {
+export function createChatAnchorRepository({ chatId, read, write, writeConfirmed, legacy = null, claimMarkerRead = null } = {}) {
     const id = () => String(typeof chatId === 'function' ? chatId() || '' : chatId || '');
     const localRecord = () => { try { return read?.() || null; } catch { return null; } };
     const local = () => {
         const r = localRecord();
         if (r?.state === 'auto' || (r?.state !== 'set' && !r?.anchor)) return null;
-        return normalizeChatAnchor(r, id(), calendar?.());
+        return normalizeChatAnchor(r, id());
     };
     const legacyValue = () => { try { return typeof legacy === 'function' ? legacy() : legacy; } catch { return null; } };
     const legacyPending = () => {
@@ -41,7 +41,7 @@ export function createChatAnchorRepository({ chatId, calendar, read, write, writ
     const setRecord = (month, day, source = 'explicit', options = {}) => {
         const a = makeChatAnchor(id(), month, day, source);
         if (!a) return null;
-        const year = normalizeStoryYear(options.year, calendar?.());
+        const year = normalizeStoryYear(options.year);
         if (year != null) a.year = year;
         if (typeof options.eraLabel === 'string' && options.eraLabel.trim()) a.eraLabel = options.eraLabel.trim();
         const calibration = options.calibration || (source === 'calibration' ? options : null);
@@ -78,7 +78,15 @@ export function createChatAnchorRepository({ chatId, calendar, read, write, writ
         const record = { schemaVersion: DATE_ANCHOR_SCHEMA, state: 'set', chatId: id(), anchor: a, claimMarker: { schemaVersion: 1, identity: p.identity, ownerChatId: id(), claimedAt: Date.now() } };
         return persist(record) ? { ok: true, anchor: a, claimed: true, identity: p.identity, marker: record.claimMarker } : { ok: false, reason: 'write-failed' };
     };
-    return { get: () => local() || legacyPending() || null, pending: legacyPending, set, setConfirmed, auto: (m, d) => set(m, d, 'auto'), clear, claim, claimCalibration, cancel: () => ({ ok: true, wrote: false }) };
+    const rename = (oldId, newId) => {
+        const record = localRecord();
+        if (id() !== newId || record?.chatId !== oldId) return false;
+        const next = { ...record, chatId: newId };
+        if (record.anchor) next.anchor = { ...record.anchor, chatId: newId };
+        if (record.claimMarker) next.claimMarker = { ...record.claimMarker, ownerChatId: newId };
+        return persist(next);
+    };
+    return { rename, get: () => local() || legacyPending() || null, pending: legacyPending, set, setConfirmed, auto: (m, d) => set(m, d, 'auto'), clear, claim, claimCalibration, cancel: () => ({ ok: true, wrote: false }) };
 }
 
 export function isValidCalendarDescriptor(c) {
